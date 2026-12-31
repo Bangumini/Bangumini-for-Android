@@ -1,17 +1,23 @@
 import { batch, signal } from "nsh";
 import {
-  getEpisodes,
+  getAllEpisodes,
   getSubject,
   getSubjectCharacters,
   getSubjectPersons,
+  getSubjectRelations,
+  getUserCollection,
 } from "../../shared/api/client";
 import type {
   Episode,
   RelatedCharacter,
   RelatedPerson,
   Subject,
+  SubjectRelation,
+  UserCollection,
 } from "../../shared/api/types";
-import { readCache, writeCache } from "./cache";
+import { authLoggedIn, authUser } from "./auth";
+import { readCache, readCachedCollection, upsertCachedCollection, writeCache } from "./cache";
+import { subscribeCollectionSynced } from "./collection-tasks";
 
 const DETAIL_CACHE_TTL_MS = 1000 * 60 * 30;
 
@@ -20,15 +26,33 @@ export interface SubjectDetailBundle {
   episodes: Episode[];
   persons: RelatedPerson[];
   characters: RelatedCharacter[];
+  relations: SubjectRelation[];
 }
 
 export function createSubjectDetailController(id: number) {
   const data = signal<SubjectDetailBundle | null>(null);
+  const collection = signal<UserCollection | null>(null);
   const loading = signal<boolean>(true);
   const refreshing = signal<boolean>(false);
   const error = signal<string | null>(null);
 
-  const cacheKey = `subject:${id}`;
+  const cacheKey = `subject-v2:${id}`;
+
+  const unsubscribe = subscribeCollectionSynced((synced) => {
+    if (synced.subject_id === id) {
+      collection.set(synced);
+    }
+  });
+
+  async function loadCollection(username: string) {
+    try {
+      const remote = await getUserCollection(username, id);
+      collection.set(remote);
+      await upsertCachedCollection(remote);
+    } catch {
+      // 404 表示未收藏，不视为错误
+    }
+  }
 
   async function load(force = false) {
     const hasData = data() !== null;
@@ -41,23 +65,31 @@ export function createSubjectDetailController(id: number) {
       error.set(null);
     });
 
+    const username = authLoggedIn() ? authUser()?.username ?? null : null;
+
     try {
       if (!force && !hasData) {
-        const cached = await readCache<SubjectDetailBundle>(cacheKey, DETAIL_CACHE_TTL_MS);
-        if (cached) {
+        const [cachedBundle, cachedCol] = await Promise.all([
+          readCache<SubjectDetailBundle>(cacheKey, DETAIL_CACHE_TTL_MS),
+          username ? readCachedCollection(id) : Promise.resolve(null),
+        ]);
+        if (cachedCol) collection.set(cachedCol);
+        if (cachedBundle) {
           batch(() => {
-            data.set(cached);
+            data.set(cachedBundle);
             loading.set(false);
           });
+          if (username) void loadCollection(username);
           return;
         }
       }
 
-      const [subject, episodesRes, personsRes, charactersRes] = await Promise.all([
+      const [subject, episodesRes, personsRes, charactersRes, relationsRes] = await Promise.all([
         getSubject(id),
-        getEpisodes(id, 0).catch(() => ({ data: [] as Episode[], total: 0, limit: 100, offset: 0 })),
+        getAllEpisodes(id).catch(() => ({ data: [] as Episode[], total: 0, limit: 100, offset: 0 })),
         getSubjectPersons(id).catch(() => [] as RelatedPerson[]),
         getSubjectCharacters(id).catch(() => [] as RelatedCharacter[]),
+        getSubjectRelations(id).catch(() => [] as SubjectRelation[]),
       ]);
 
       const bundle: SubjectDetailBundle = {
@@ -65,6 +97,7 @@ export function createSubjectDetailController(id: number) {
         episodes: episodesRes.data ?? [],
         persons: personsRes ?? [],
         characters: charactersRes ?? [],
+        relations: relationsRes ?? [],
       };
 
       batch(() => {
@@ -73,6 +106,10 @@ export function createSubjectDetailController(id: number) {
         refreshing.set(false);
       });
       await writeCache(cacheKey, bundle);
+
+      if (username) {
+        await loadCollection(username);
+      }
     } catch (err) {
       const message = err instanceof Error ? err.message : "无法加载条目详情";
       batch(() => {
@@ -85,9 +122,11 @@ export function createSubjectDetailController(id: number) {
 
   return {
     data,
+    collection,
     loading,
     refreshing,
     error,
     load,
+    dispose: unsubscribe,
   };
 }

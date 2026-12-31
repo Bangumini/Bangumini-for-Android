@@ -153,8 +153,12 @@ function createStubNetwork() {
     "GET https://api.bgm.tv/v0/episodes*": { status: 200, body: JSON.stringify(MOCK_EPISODES) },
     "GET https://api.bgm.tv/v0/subjects/400602/persons": { status: 200, body: JSON.stringify(MOCK_PERSONS) },
     "GET https://api.bgm.tv/v0/subjects/400602/characters": { status: 200, body: JSON.stringify(MOCK_CHARACTERS) },
+    "GET https://api.bgm.tv/v0/subjects/400602/subjects": { status: 200, body: "[]" },
     "GET https://api.bgm.tv/v0/me": { status: 200, body: JSON.stringify(MOCK_USER) },
+    "GET https://api.bgm.tv/v0/users/flartiny/collections/400602": { status: 200, body: JSON.stringify(MOCK_COLLECTIONS.data[0]) },
     "GET https://api.bgm.tv/v0/users/flartiny/collections*": { status: 200, body: JSON.stringify(MOCK_COLLECTIONS) },
+    "POST https://api.bgm.tv/v0/users/-/collections/400602": { status: 204, body: "" },
+    "PATCH https://api.bgm.tv/v0/users/-/collections/400602/episodes": { status: 204, body: "" },
     "POST https://graphql.anilist.co*": { status: 200, body: JSON.stringify(MOCK_ANILIST_NEXT_SEASON) },
   };
 }
@@ -186,6 +190,13 @@ test("loads calendar via Rust SQLite cache, filters items, opens detail, and cop
   await app.press("id:detail-copy-action");
   await app.wait(50);
   expect(app.clipboard()).toBe("葬送的芙莉莲");
+
+  // 调整手动放送偏置 +1 天并验证修正后的日期展示
+  await app.press("id:offset-plus-1");
+  await app.waitFor("text:+1天");
+  expect(app.texts().some((line) => line.includes("修正放送："))).toBe(true);
+  await app.press("id:offset-reset");
+  await app.waitFor("text:默认（无偏置）");
 });
 
 test("logs in on Collections tab, caches collections in Rust SQLite, and renders sorted items", async () => {

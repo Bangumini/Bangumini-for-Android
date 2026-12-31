@@ -1,7 +1,11 @@
+mod android_bridge;
+mod sync_crypto;
+
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use base64::Engine;
 use nsh_core::prelude::*;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -60,6 +64,12 @@ fn open_connection(path: &str) -> Result<DbState, String> {
             subject_id INTEGER PRIMARY KEY,
             collection_type INTEGER NOT NULL,
             payload_json TEXT NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS secure_fallback (
+            secret_key TEXT PRIMARY KEY,
+            secret_value TEXT NOT NULL,
             updated_at INTEGER NOT NULL
         );
 
@@ -396,9 +406,181 @@ impl CacheDb {
     }
 }
 
+/// Encrypted credential storage replacing expo-secure-store:
+/// Android Keystore (AES-256-GCM) on Android, private SQLite table on desktop/tests.
+#[module]
+pub struct SecureStore;
+
+#[module]
+impl SecureStore {
+    /// Active backend name for diagnostics.
+    pub fn backend() -> String {
+        #[cfg(target_os = "android")]
+        {
+            "Android Keystore (AES-256-GCM)".to_owned()
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            "SQLite fallback (desktop/test)".to_owned()
+        }
+    }
+
+    /// Reads a secret by key.
+    pub async fn get_item(key: String) -> Result<Option<String>, String> {
+        run_blocking(move || {
+            #[cfg(target_os = "android")]
+            {
+                android_bridge::secure_get(&key)
+            }
+            #[cfg(not(target_os = "android"))]
+            {
+                with_db(|state| {
+                    state
+                        .conn
+                        .query_row(
+                            "SELECT secret_value FROM secure_fallback WHERE secret_key = ?1",
+                            params![&key],
+                            |r| r.get::<_, String>(0),
+                        )
+                        .optional()
+                        .map_err(|e| format!("secure_fallback get failed: {e}"))
+                })
+            }
+        })
+        .await
+    }
+
+    /// Stores a secret value under `key`.
+    pub async fn set_item(key: String, value: String) -> Result<(), String> {
+        run_blocking(move || {
+            #[cfg(target_os = "android")]
+            {
+                android_bridge::secure_set(&key, &value)
+            }
+            #[cfg(not(target_os = "android"))]
+            {
+                with_db(|state| {
+                    let now = now_ms();
+                    state
+                        .conn
+                        .execute(
+                            "INSERT INTO secure_fallback (secret_key, secret_value, updated_at)
+                             VALUES (?1, ?2, ?3)
+                             ON CONFLICT(secret_key) DO UPDATE SET
+                                 secret_value = excluded.secret_value,
+                                 updated_at = excluded.updated_at",
+                            params![&key, &value, now],
+                        )
+                        .map_err(|e| format!("secure_fallback set failed: {e}"))?;
+                    Ok(())
+                })
+            }
+        })
+        .await
+    }
+
+    /// Deletes a secret by key.
+    pub async fn delete_item(key: String) -> Result<(), String> {
+        run_blocking(move || {
+            #[cfg(target_os = "android")]
+            {
+                android_bridge::secure_delete(&key)
+            }
+            #[cfg(not(target_os = "android"))]
+            {
+                with_db(|state| {
+                    state
+                        .conn
+                        .execute(
+                            "DELETE FROM secure_fallback WHERE secret_key = ?1",
+                            params![&key],
+                        )
+                        .map_err(|e| format!("secure_fallback delete failed: {e}"))?;
+                    Ok(())
+                })
+            }
+        })
+        .await
+    }
+}
+
+/// Saves downloaded cover images into the Android MediaStore gallery, replacing BanguminiMediaModule.kt.
+#[module]
+pub struct MediaGallery;
+
+#[module]
+impl MediaGallery {
+    /// True on Android where MediaStore gallery writing is wired.
+    pub fn available() -> bool {
+        cfg!(target_os = "android")
+    }
+
+    /// Saves a base64-encoded image into `Pictures/<album_name>` on Android and returns the MediaStore content URI.
+    pub async fn save_image_base64(
+        base64_data: String,
+        mime_type: String,
+        album_name: String,
+    ) -> Result<String, String> {
+        run_blocking(move || {
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(base64_data.trim())
+                .map_err(|e| format!("invalid base64 image payload: {e}"))?;
+            if bytes.is_empty() {
+                return Err("image payload is empty".to_owned());
+            }
+
+            #[cfg(target_os = "android")]
+            {
+                android_bridge::save_image_bytes(&bytes, &mime_type, &album_name)
+            }
+            #[cfg(not(target_os = "android"))]
+            {
+                let _ = (mime_type, album_name);
+                Err("MediaGallery.saveImageBase64 is only available on Android".to_owned())
+            }
+        })
+        .await
+    }
+}
+
+/// Rust cryptographic signer and validators for S3 (AWS SigV4) and WebDAV offset sync,
+/// eliminating @aws-sdk/client-s3, webdav, and JS polyfills.
+#[module]
+pub struct OffsetSyncSigner;
+
+#[module]
+impl OffsetSyncSigner {
+    /// Signs an S3 GET/PUT request using AWS Signature Version 4 and returns JSON `{ url, headers }`.
+    pub fn sign_s3_request(params_json: String) -> Result<String, String> {
+        let input: sync_crypto::S3SignInput = serde_json::from_str(&params_json)
+            .map_err(|e| format!("invalid S3SignInput JSON: {e}"))?;
+        let signed = sync_crypto::sign_s3_request(input)?;
+        serde_json::to_string(&signed).map_err(|e| format!("serialize SignedHttpRequest failed: {e}"))
+    }
+
+    /// Builds an HTTP Basic Authorization header for WebDAV.
+    pub fn build_webdav_auth_header(username: String, password: String) -> String {
+        sync_crypto::build_webdav_auth_header(&username, &password)
+    }
+
+    /// Validates that an ETag is a strong quoted ETag (rejects weak `W/"..."` and unquoted values).
+    pub fn validate_strong_etag(etag: String) -> bool {
+        sync_crypto::validate_strong_etag(&etag)
+    }
+
+    /// Returns exact UTF-8 byte length of `content`.
+    pub fn utf8_byte_length(content: String) -> u32 {
+        content.len() as u32
+    }
+}
+
 #[native_module("bangumini-cache")]
 fn native(registry: &mut Registry) {
-    registry.module::<CacheDb>();
+    registry
+        .module::<CacheDb>()
+        .module::<SecureStore>()
+        .module::<MediaGallery>()
+        .module::<OffsetSyncSigner>();
 }
 
 #[cfg(test)]

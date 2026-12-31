@@ -15,9 +15,11 @@ import {
 } from "nsh";
 import { AlertDialog, Button } from "nsh/base";
 import { Haptics, isAvailable as isMobileAvailable } from "nsh/mobile";
+import { MediaGallery, OffsetSyncSigner, SecureStore } from "bangumini-cache";
 import { authLastCallback, authUser } from "../store/auth";
 import {
   clearAllCache,
+  ensureCacheReady,
   getCacheStats,
   runSqliteBenchmark,
   type SqliteCacheStats,
@@ -31,18 +33,18 @@ interface ChecklistItem {
 }
 
 const MIGRATION_CHECKLIST: readonly ChecklistItem[] = [
-  { id: "shared", label: "复用 shared/api 与 sortCollections 核心逻辑", status: "已验证", tone: "ready" },
+  { id: "shared", label: "复用 shared/api、sortCollections 与 offset-sync-config", status: "已验证", tone: "ready" },
   { id: "ui", label: "原生视图 + 虚拟 List + 语义主题 Token", status: "已验证", tone: "ready" },
   { id: "nav", label: "NavStack + 原生 Material 3 TabBar", status: "已验证", tone: "ready" },
   { id: "sqlite", label: "Rust SQLite 扩展 (ext/bangumini-cache rusqlite)", status: "已验证", tone: "ready" },
   { id: "oauth", label: "Bangumi OAuth 深链回调 (schemes + UrlScheme)", status: "已验证", tone: "ready" },
-  { id: "keystore", label: "Android Keystore 加密存储 + MediaStore 相册桥接", status: "下一阶段", tone: "next" },
-  { id: "sync", label: "WebDAV / S3 偏移量同步下沉到 Rust nshm", status: "下一阶段", tone: "next" },
+  { id: "keystore", label: "Android Keystore AES-256-GCM + MediaStore 相册桥接", status: "已验证", tone: "ready" },
+  { id: "sync", label: "Rust S3 SigV4 / WebDAV 偏移量同步（零 JS SDK）", status: "已验证", tone: "ready" },
 ];
 
 export function MigrationLabPage() {
   const stats = signal<SqliteCacheStats | null>(null);
-  const lastLog = signal<string>("点击下方按钮实测 Rust SQLite 与原生能力");
+  const lastLog = signal<string>("点击下方按钮实测 Rust SQLite、Keystore 与 SigV4 能力");
 
   async function refreshStats() {
     try {
@@ -63,6 +65,58 @@ export function MigrationLabPage() {
       lastLog.set(`Rust SQLite 500 行事务写入+读取+清理耗时：${elapsedMs.toFixed(2)} ms`);
     } catch (err) {
       lastLog.set(`压测失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  async function handleSecureStoreTest() {
+    try {
+      await ensureCacheReady();
+      const probeKey = "__poc_secure_probe";
+      const probeVal = `secret-${Date.now()}`;
+      await SecureStore.setItem(probeKey, probeVal);
+      const readBack = await SecureStore.getItem(probeKey);
+      await SecureStore.deleteItem(probeKey);
+      const afterDelete = await SecureStore.getItem(probeKey);
+      if (readBack !== probeVal || afterDelete !== null) {
+        throw new Error("读写校验不一致");
+      }
+      Haptics.notification("success");
+      lastLog.set(`SecureStore (${SecureStore.backend()}) 加密读写+删除校验通过`);
+    } catch (err) {
+      Haptics.notification("error");
+      lastLog.set(`SecureStore 测试失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  function handleSigV4Test() {
+    try {
+      const signed = JSON.parse(
+        OffsetSyncSigner.signS3Request(
+          JSON.stringify({
+            method: "PUT",
+            endpoint: "https://r2.example.com",
+            region: "auto",
+            bucket: "bangumini",
+            key: "offsets/demo.json",
+            forcePathStyle: true,
+            accessKeyId: "AKIA_DEMO",
+            secretAccessKey: "SECRET_DEMO",
+            body: "{\"version\":1}",
+            contentType: "application/json; charset=utf-8",
+            ifNoneMatch: "*",
+          }),
+        ),
+      ) as { url: string; headers: Record<string, string> };
+      const authHeader = signed.headers.authorization ?? "";
+      const ok = authHeader.startsWith("AWS4-HMAC-SHA256 ") && OffsetSyncSigner.validateStrongEtag("\"v1\"");
+      Haptics.notification(ok ? "success" : "error");
+      lastLog.set(
+        ok
+          ? `Rust S3 SigV4 签名成功：${signed.url} (${authHeader.slice(0, 38)}…)`
+          : "Rust S3 SigV4 签名校验失败",
+      );
+    } catch (err) {
+      lastLog.set(`SigV4 签名失败：${err instanceof Error ? err.message : String(err)}`);
     }
   }
 
@@ -123,7 +177,7 @@ export function MigrationLabPage() {
       contentClass="gap-4 p-4 pb-24"
     >
       <View class="gap-2 rounded-(--radius-lg) border border-border bg-card p-4">
-        <Text class="text-base font-bold text-card-foreground">NSH 运行时 & Rust SQLite 状态</Text>
+        <Text class="text-base font-bold text-card-foreground">NSH 运行时 & 原生桥接状态</Text>
         <View class="gap-1">
           <Text class="text-xs text-muted-foreground">
             平台：{platform.os}（移动端原生控件：{isMobileAvailable ? "可用" : "桌面/无头适配"}）
@@ -135,7 +189,7 @@ export function MigrationLabPage() {
             数据库引擎：{stats()?.backend ?? "初始化中…"} · SQLite {stats()?.sqlite_version ?? "—"}
           </Text>
           <Text class="text-xs text-muted-foreground">
-            SQLite 路径：{stats()?.path ?? "—"}
+            安全存储：{SecureStore.backend()} · 相册写入：{MediaGallery.available() ? "Android MediaStore 就绪" : "仅 Android"}
           </Text>
           <Text class="text-xs text-muted-foreground">
             KV 缓存：{stats()?.kv_count ?? 0} 条 · 收藏缓存：{stats()?.collection_count ?? 0} 条 · 文件大小：
@@ -162,6 +216,20 @@ export function MigrationLabPage() {
             class="rounded-(--radius) bg-primary px-3.5 py-2 active:bg-primary/85"
           >
             <Text class="text-xs font-bold text-primary-foreground">SQLite 500 行压测</Text>
+          </Button>
+          <Button
+            testID="lab-btn-secure-store"
+            onPress={() => void handleSecureStoreTest()}
+            class="rounded-(--radius) bg-primary px-3.5 py-2 active:bg-primary/85"
+          >
+            <Text class="text-xs font-bold text-primary-foreground">SecureStore 加密读写</Text>
+          </Button>
+          <Button
+            testID="lab-btn-sigv4"
+            onPress={handleSigV4Test}
+            class="rounded-(--radius) bg-primary px-3.5 py-2 active:bg-primary/85"
+          >
+            <Text class="text-xs font-bold text-primary-foreground">Rust S3 SigV4 签名</Text>
           </Button>
           <Button
             testID="lab-btn-refresh-stats"

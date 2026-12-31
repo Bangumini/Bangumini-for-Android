@@ -1,10 +1,12 @@
-import { batch, openUrl, signal, Storage, UrlScheme } from "nsh";
+import { batch, openUrl, signal, UrlScheme } from "nsh";
+import { SecureStore } from "bangumini-cache";
 import {
   getMyself,
   setTokenProvider,
   setUnauthorizedHandler,
 } from "../../../shared/api/client";
 import type { User } from "../../../shared/api/types";
+import { ensureCacheReady } from "./cache";
 
 const TOKEN_KEY = "auth:access_token";
 const REFRESH_KEY = "auth:refresh_token";
@@ -62,9 +64,10 @@ export async function initializeAuth(): Promise<void> {
 
   checkingSignal.set(true);
   try {
+    await ensureCacheReady();
     const [storedToken, storedUserRaw] = await Promise.all([
-      Storage.getItem(TOKEN_KEY),
-      Storage.getItem(USER_KEY),
+      SecureStore.getItem(TOKEN_KEY),
+      SecureStore.getItem(USER_KEY),
     ]);
 
     if (storedToken) {
@@ -79,7 +82,7 @@ export async function initializeAuth(): Promise<void> {
       if (!userSignal()) {
         const me = await getMyself();
         userSignal.set(me);
-        await Storage.setItem(USER_KEY, JSON.stringify(me));
+        await SecureStore.setItem(USER_KEY, JSON.stringify(me));
       }
     }
   } catch {
@@ -189,18 +192,19 @@ async function persistSession(
     errorSignal.set(null);
   });
 
-  // PoC 阶段先写入 NSH Storage，生产迁移需用 android.libraries 桥接 Android Keystore。
-  await Storage.setItem(TOKEN_KEY, accessToken);
-  await Storage.setItem(USER_KEY, JSON.stringify(me));
+  await ensureCacheReady();
+  // Android 上通过 BanguminiAndroidBridge.jar 走 Android Keystore AES-256-GCM 加密存储
+  await SecureStore.setItem(TOKEN_KEY, accessToken);
+  await SecureStore.setItem(USER_KEY, JSON.stringify(me));
   if (refreshToken) {
-    await Storage.setItem(REFRESH_KEY, refreshToken);
+    await SecureStore.setItem(REFRESH_KEY, refreshToken);
   } else {
-    await Storage.removeItem(REFRESH_KEY);
+    await SecureStore.deleteItem(REFRESH_KEY);
   }
   if (expiresAt) {
-    await Storage.setItem(EXPIRY_KEY, String(expiresAt));
+    await SecureStore.setItem(EXPIRY_KEY, String(expiresAt));
   } else {
-    await Storage.removeItem(EXPIRY_KEY);
+    await SecureStore.deleteItem(EXPIRY_KEY);
   }
 }
 
@@ -210,10 +214,11 @@ export async function logout(): Promise<void> {
     userSignal.set(null);
     errorSignal.set(null);
   });
+  await ensureCacheReady();
   await Promise.all([
-    Storage.removeItem(TOKEN_KEY),
-    Storage.removeItem(REFRESH_KEY),
-    Storage.removeItem(EXPIRY_KEY),
-    Storage.removeItem(USER_KEY),
+    SecureStore.deleteItem(TOKEN_KEY),
+    SecureStore.deleteItem(REFRESH_KEY),
+    SecureStore.deleteItem(EXPIRY_KEY),
+    SecureStore.deleteItem(USER_KEY),
   ]);
 }

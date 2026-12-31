@@ -2,6 +2,7 @@ import { Clipboard, Image, openUrl, Scroll, Text, token, View } from "nsh";
 import { AlertDialog, Button, NavPage } from "nsh/base";
 import { Haptics } from "nsh/mobile";
 import { SubjectTypeLabel } from "../../../shared/api/types";
+import { canSaveToGallery, saveImageUrlToGallery } from "../api/save-image";
 import { getPreferredCoverUrl } from "../store/cache";
 import { createSubjectDetailController } from "../store/subject";
 import { PageHeader } from "../ui/PageHeader";
@@ -29,6 +30,34 @@ export function SubjectDetailPage(props: { id: number; title?: string }) {
   async function openInBangumi() {
     Haptics.selection();
     await openUrl(`https://bgm.tv/subject/${props.id}`);
+  }
+
+  async function saveCover(url: string) {
+    const confirm = await AlertDialog.show({
+      title: "保存封面",
+      description: "将高清封面保存到系统相册（Pictures/Bangumini）？",
+      actions: [
+        { id: "cancel", label: "取消", role: "cancel" },
+        { id: "save", label: "保存", role: "default" },
+      ],
+    });
+    if (confirm.action !== "save") return;
+    try {
+      const uri = await saveImageUrlToGallery(url, "Bangumini");
+      Haptics.notification("success");
+      await AlertDialog.show({
+        title: "已保存到相册",
+        description: uri,
+        actions: [{ id: "ok", label: "好的", role: "default" }],
+      });
+    } catch (err) {
+      Haptics.notification("error");
+      await AlertDialog.show({
+        title: "保存失败",
+        description: err instanceof Error ? err.message : String(err),
+        actions: [{ id: "ok", label: "好的", role: "default" }],
+      });
+    }
   }
 
   return (
@@ -143,6 +172,17 @@ export function SubjectDetailPage(props: { id: number; title?: string }) {
                           >
                             <Text class="text-sm font-semibold text-foreground">复制标题</Text>
                           </Button>
+                          <If when={canSaveToGallery() ? getPreferredCoverUrl(subject().images) : null}>
+                            {(url) => (
+                              <Button
+                                testID="detail-save-cover"
+                                onPress={() => void saveCover(url())}
+                                class="flex-1 items-center rounded-(--radius) border border-border bg-secondary py-2.5 active:opacity-75"
+                              >
+                                <Text class="text-sm font-semibold text-foreground">保存封面</Text>
+                              </Button>
+                            )}
+                          </If>
                           <Button
                             testID="detail-open-bgm"
                             onPress={() => void openInBangumi()}

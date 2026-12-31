@@ -191,7 +191,7 @@ test("switches to Search tab and queries Bangumi v0 search API", async () => {
   expect(app.texts()).toContain("葬送的芙莉莲");
 });
 
-test("runs Rust SQLite 500-row benchmark and clipboard test on Migration Lab tab", async () => {
+test("runs Rust SQLite 500-row benchmark, SecureStore roundtrip, S3 SigV4 signer, and clipboard test on Migration Lab tab", async () => {
   const app = await open("./App.tsx", {
     platform: "windows",
     colorScheme: "dark",
@@ -205,6 +205,16 @@ test("runs Rust SQLite 500-row benchmark and clipboard test on Migration Lab tab
     app.texts().some((line) => line.startsWith("Rust SQLite 500 行事务写入+读取+清理耗时：")),
   );
   expect(app.texts().some((line) => line.includes("rusqlite (Rust nshm)"))).toBe(true);
+
+  await app.press("id:lab-btn-secure-store");
+  await app.waitUntil(() =>
+    app.texts().some((line) => line.includes("加密读写+删除校验通过")),
+  );
+
+  await app.press("id:lab-btn-sigv4");
+  await app.waitUntil(() =>
+    app.texts().some((line) => line.startsWith("Rust S3 SigV4 签名成功：https://r2.example.com/bangumini/offsets/demo.json")),
+  );
 
   await app.press("id:lab-btn-clipboard");
   await app.waitFor("text:Clipboard 读写成功：Bangumini-NSH PoC (windows)");

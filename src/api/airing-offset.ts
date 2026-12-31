@@ -1,5 +1,5 @@
-import AsyncStorage from "@react-native-async-storage/async-storage";
-import { randomUUID } from "expo-crypto";
+import { randomUUID } from "crypto";
+import { Storage } from "nsh";
 
 import { isValidAiringOffsetDays, type AiringOffsets } from "../../shared/airing-offset";
 import type { OffsetSyncRecord, OffsetSyncRecords } from "../../shared/airing-offset-sync";
@@ -87,7 +87,7 @@ function restore(): Promise<void> {
   if (database) return Promise.resolve();
   if (!initialization) {
     initialization = (async () => {
-      const raw = await AsyncStorage.getItem(AIRING_OFFSET_ACCOUNTS_STORAGE_KEY);
+      const raw = await Storage.getItem(AIRING_OFFSET_ACCOUNTS_STORAGE_KEY);
       if (raw === null) {
         database = { version: 1, legacyOwner: null, accounts: Object.freeze({}) };
         return;
@@ -105,7 +105,7 @@ function restore(): Promise<void> {
   return initialization;
 }
 async function commit(next: Database): Promise<void> {
-  await AsyncStorage.setItem(AIRING_OFFSET_ACCOUNTS_STORAGE_KEY, JSON.stringify(next));
+  await Storage.setItem(AIRING_OFFSET_ACCOUNTS_STORAGE_KEY, JSON.stringify(next));
   database = next;
 }
 function parseLegacy(raw: string | null): OffsetSyncRecords {
@@ -141,7 +141,7 @@ export function setAiringOffsetAccount(nextAccount: string | null): Promise<void
   return enqueue(async () => {
     await restore();
     if (nextAccount !== null && database!.legacyOwner === null) {
-      const records = parseLegacy(await AsyncStorage.getItem(AIRING_OFFSETS_STORAGE_KEY));
+      const records = parseLegacy(await Storage.getItem(AIRING_OFFSETS_STORAGE_KEY));
       const current = stateFor(nextAccount);
       // guest 是旧备份之后的本地编辑，零值 tombstone 也必须覆盖旧值；目标账号已有记录优先。
       const migrated = copyState({ ...current, records: { ...records, ...stateFor(null).records, ...current.records } });

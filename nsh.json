@@ -1,0 +1,25 @@
+{
+  "name": "Bangumini",
+  "id": "com.bangumini.app",
+  "version": "1.0.12",
+  "build": 10012,
+  "icon": {
+    "android": {
+      "foreground": "assets/adaptive-icon.png",
+      "background": "#101216"
+    }
+  },
+  "theme": "theme.json",
+  "schemes": ["bangumini"],
+  "statusBar": {
+    "foreground": "light"
+  },
+  "updater": {
+    "github": "Bangumini/Bangumini-for-Android"
+  },
+  "dependencies": {
+    "bangumini-native": {
+      "path": "ext/bangumini-native"
+    }
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "packages": [
+    {
+      "name": "bangumini-native",
+      "version": "0.1.0",
+      "path": "ext/bangumini-native",
+      "module": "bangumini-native"
+    }
+  ]
+}

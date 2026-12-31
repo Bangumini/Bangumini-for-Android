@@ -1,7 +1,8 @@
-import { effect, List, signal, Text, View } from "nsh";
-import { Button, Input } from "nsh/base";
+import { Clipboard, effect, List, signal, Text, View } from "nsh";
+import { AlertDialog, Button, Input } from "nsh/base";
 import { Haptics } from "nsh/mobile";
 import { SubjectTypeLabel } from "../../shared/api/types";
+import { getSubjectTitleForCopy } from "../api/subject-title-copy";
 import { openSubject } from "../nav";
 import {
   authBusy,
@@ -18,6 +19,7 @@ import {
   activeCollectionType,
   COLLECTION_STATUS_OPTIONS,
   collectionsError,
+  collectionsFilter,
   collectionsLoading,
   collectionsRefreshing,
   displayCollections,
@@ -25,10 +27,11 @@ import {
   loadCollections,
   resetCollectionsState,
   setActiveCollectionType,
+  setCollectionsFilter,
 } from "../store/collections";
 import { EmptyState, ErrorState, LoadingState } from "../ui/ScreenState";
 import { SegmentedBar } from "../ui/SegmentedBar";
-import { SubjectCard } from "../ui/SubjectCard";
+import { SubjectCard, type SubjectCardBadge } from "../ui/SubjectCard";
 
 export function CollectionsPage() {
   const tokenDraft = signal("");
@@ -56,6 +59,17 @@ export function CollectionsPage() {
     await logout();
   }
 
+  async function copySubjectTitle(title: string) {
+    Haptics.impact("light");
+    const text = await getSubjectTitleForCopy(title);
+    await Clipboard.writeText(text);
+    await AlertDialog.show({
+      title: "已复制条目名",
+      description: text,
+      actions: [{ id: "ok", label: "好的", role: "default" }],
+    });
+  }
+
   return (
     <View class="flex-1 bg-background">
       <If
@@ -68,7 +82,7 @@ export function CollectionsPage() {
                 <View class="gap-2 rounded-(--radius-lg) border border-border bg-card p-5">
                   <Text class="text-lg font-extrabold text-card-foreground">登录 Bangumi</Text>
                   <Text class="text-xs leading-5 text-muted-foreground">
-                    验证 NSH 原生 OAuth 深链回调（bangumini://oauth/callback）与 Rust SQLite 收藏持久化缓存。
+                    登录后同步你的全部收藏与追番进度（凭据由 Android Keystore AES-256-GCM 加密保护）。
                   </Text>
 
                   <Button
@@ -85,7 +99,7 @@ export function CollectionsPage() {
                   <View class="my-2 border-t border-border" />
 
                   <Text class="text-xs font-semibold text-muted-foreground">
-                    或输入 Personal Access Token（便于桌面端 / 离线测试）
+                    或输入 Personal Access Token
                   </Text>
                   <Input
                     testID="auth-token-input"
@@ -116,14 +130,12 @@ export function CollectionsPage() {
             }
           >
             <View class="flex-1">
-              <View class="flex-row items-center justify-between border-b border-border bg-card px-4 py-2.5">
+              <View class="flex-row items-center justify-between border-b border-border bg-card px-4 py-2">
                 <View class="min-w-0 flex-1 pr-2">
                   <Text class="line-clamp-1 text-sm font-bold text-card-foreground">
                     {authUser()?.nickname || authUser()?.username || "已登录"}
                   </Text>
-                  <Text class="text-xs text-muted-foreground">
-                    @{authUser()?.username ?? ""} · Rust SQLite 缓存已启用
-                  </Text>
+                  <Text class="text-xs text-muted-foreground">@{authUser()?.username ?? ""}</Text>
                 </View>
                 <Button
                   testID="auth-logout-btn"
@@ -141,6 +153,16 @@ export function CollectionsPage() {
                 testIDPrefix="collection-type"
               />
 
+              <View class="px-4 pt-2.5 pb-2">
+                <Input
+                  testID="collections-filter-input"
+                  value={collectionsFilter()}
+                  onChange={({ value }) => setCollectionsFilter(value)}
+                  placeholder="筛选当前分类（中文名 / 原名 / 拼音）"
+                  class="rounded-(--radius) border border-input bg-card px-3 py-2 text-sm text-foreground placeholder:text-subtle"
+                />
+              </View>
+
               <If
                 when={collectionsLoading() && displayCollections().length === 0}
                 else={
@@ -151,50 +173,71 @@ export function CollectionsPage() {
                         testID="collections-list"
                         each={displayCollections()}
                         keyExtractor={(row) => String(row.id)}
-                        estimatedItemSize={126}
+                        estimatedItemSize={132}
                         refreshing={collectionsRefreshing()}
                         onRefresh={() => void loadCollections(true)}
                         class="flex-1"
-                        contentClass="px-4 pt-2 pb-24 gap-2.5"
+                        contentClass="px-4 pt-1 pb-24 gap-2.5"
                         header={
                           <View class="pb-1">
                             <Text class="text-xs font-semibold text-muted-foreground">
-                              共 {displayCollections().length} 部（已复用 sortCollections 智能排期排序）
+                              共 {displayCollections().length} 部
                             </Text>
                           </View>
                         }
-                        empty={<EmptyState title="当前分类暂无收藏" detail="下拉刷新或切换其他收藏状态" />}
-                      >
-                        {(entry) => (
-                          <SubjectCard
-                            testID={`collection-subject-${entry().id}`}
-                            title={entry().collection.subject.name_cn || entry().collection.subject.name}
-                            subtitle={entry().collection.subject.name}
-                            coverUrl={getPreferredCoverUrl(entry().collection.subject.images)}
-                            badges={
-                              entry().displayLabel
-                                ? [{ text: entry().displayLabel!, tone: "recent" }]
-                                : entry().groupLabel
-                                  ? [{ text: entry().groupLabel! }]
-                                  : undefined
-                            }
-                            meta={[
-                              `进度 ${entry().collection.ep_status}/${entry().collection.subject.total_episodes || entry().collection.subject.eps || "?"}`,
-                              SubjectTypeLabel[entry().collection.subject.type] ?? "条目",
-                              entry().collection.rate
-                                ? `我的评分 ${entry().collection.rate}`
-                                : entry().collection.subject.rating?.score
-                                  ? `站内 ${entry().collection.subject.rating!.score.toFixed(1)}`
-                                  : "未评分",
-                            ]}
-                            onPress={() =>
-                              openSubject(
-                                entry().id,
-                                entry().collection.subject.name_cn || entry().collection.subject.name,
-                              )
-                            }
+                        empty={
+                          <EmptyState
+                            title={collectionsFilter().trim() ? "没有匹配收藏" : "当前分类暂无收藏"}
+                            detail={collectionsFilter().trim() ? "试试其他关键词或清空筛选" : "下拉刷新或切换其他收藏状态"}
                           />
-                        )}
+                        }
+                      >
+                        {(entry) => {
+                          const badges = (): SubjectCardBadge[] => {
+                            const out: SubjectCardBadge[] = [];
+                            if (entry().displayLabel) {
+                              out.push({ text: entry().displayLabel!, tone: "recent" });
+                            } else if (entry().groupLabel) {
+                              out.push({ text: entry().groupLabel! });
+                            }
+                            if (entry().offsetBadge) {
+                              out.push({ text: entry().offsetBadge! });
+                            }
+                            return out;
+                          };
+
+                          return (
+                            <SubjectCard
+                              testID={`collection-subject-${entry().id}`}
+                              title={entry().collection.subject.name_cn || entry().collection.subject.name}
+                              subtitle={entry().collection.subject.name}
+                              coverUrl={getPreferredCoverUrl(entry().collection.subject.images)}
+                              accentColor={entry().accentColor}
+                              badges={badges()}
+                              progress={`进度 ${entry().collection.ep_status}/${entry().collection.subject.total_episodes || entry().collection.subject.eps || "?"}`}
+                              meta={[
+                                SubjectTypeLabel[entry().collection.subject.type] ?? "条目",
+                                entry().collection.rate
+                                  ? `我的评分 ${entry().collection.rate}`
+                                  : entry().collection.subject.rating?.score
+                                    ? `站内 ${entry().collection.subject.rating!.score.toFixed(1)}`
+                                    : "未评分",
+                                entry().groupLabel ?? "已收藏",
+                              ]}
+                              onPress={() =>
+                                openSubject(
+                                  entry().id,
+                                  entry().collection.subject.name_cn || entry().collection.subject.name,
+                                )
+                              }
+                              onLongPress={() =>
+                                void copySubjectTitle(
+                                  entry().collection.subject.name_cn || entry().collection.subject.name,
+                                )
+                              }
+                            />
+                          );
+                        }}
                       </List>
                     }
                   >
@@ -205,7 +248,7 @@ export function CollectionsPage() {
                   </If>
                 }
               >
-                <LoadingState label="正在读取 Rust SQLite / 拉取收藏…" />
+                <LoadingState label="加载收藏中…" />
               </If>
             </View>
           </If>

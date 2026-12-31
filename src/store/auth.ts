@@ -6,7 +6,10 @@ import {
   setUnauthorizedHandler,
 } from "../../shared/api/client";
 import type { User } from "../../shared/api/types";
+import { airingOffsetSync } from "../api/airing-offset-sync";
+import { switchAiringOffsetAccount } from "./airing-offsets";
 import { ensureCacheReady } from "./cache";
+import { startCollectionTaskWorker } from "./collection-tasks";
 
 const TOKEN_KEY = "auth:access_token";
 const REFRESH_KEY = "auth:refresh_token";
@@ -84,6 +87,13 @@ export async function initializeAuth(): Promise<void> {
         userSignal.set(me);
         await SecureStore.setItem(USER_KEY, JSON.stringify(me));
       }
+      const uname = userSignal()?.username ?? null;
+      await switchAiringOffsetAccount(uname);
+      void airingOffsetSync.setAccount(uname);
+      if (uname) startCollectionTaskWorker();
+    } else {
+      await switchAiringOffsetAccount(null);
+      void airingOffsetSync.setAccount(null);
     }
   } catch {
     // 保留现有状态，离线时仍可查看已缓存用户
@@ -206,6 +216,9 @@ async function persistSession(
   } else {
     await SecureStore.deleteItem(EXPIRY_KEY);
   }
+  await switchAiringOffsetAccount(me.username);
+  void airingOffsetSync.setAccount(me.username);
+  startCollectionTaskWorker();
 }
 
 export async function logout(): Promise<void> {
@@ -221,4 +234,6 @@ export async function logout(): Promise<void> {
     SecureStore.deleteItem(EXPIRY_KEY),
     SecureStore.deleteItem(USER_KEY),
   ]);
+  await switchAiringOffsetAccount(null);
+  void airingOffsetSync.setAccount(null);
 }

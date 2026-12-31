@@ -29,6 +29,7 @@ import {
   ICON_SPARKLES,
   ICON_SPARKLES_FILLED,
 } from "./src/ui/icons";
+import { CollectionTaskDock } from "./src/ui/CollectionTaskDock";
 import { PageHeader } from "./src/ui/PageHeader";
 
 interface TabDef {
@@ -120,6 +121,8 @@ function HomeShell() {
             <MigrationLabPage />
           </If>
         </View>
+
+        <CollectionTaskDock />
 
         <If
           when={isMobileAvailable}

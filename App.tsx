@@ -11,8 +11,10 @@ import { activeTab, nav, setActiveTab, type TabId } from "./src/nav";
 import { CalendarPage } from "./src/pages/CalendarPage";
 import { CollectionsPage } from "./src/pages/CollectionsPage";
 import { MigrationLabPage } from "./src/pages/MigrationLabPage";
+import { NextSeasonPage } from "./src/pages/NextSeasonPage";
 import { SearchPage } from "./src/pages/SearchPage";
 import { SubjectDetailPage } from "./src/pages/SubjectDetailPage";
+import { bootstrapAiringOffsets } from "./src/store/airing-offsets";
 import { initializeAuth } from "./src/store/auth";
 import { ensureCacheReady } from "./src/store/cache";
 import {
@@ -20,10 +22,12 @@ import {
   ICON_CALENDAR_FILLED,
   ICON_COLLECTIONS,
   ICON_COLLECTIONS_FILLED,
-  ICON_LAB,
-  ICON_LAB_FILLED,
   ICON_SEARCH,
   ICON_SEARCH_FILLED,
+  ICON_SETTINGS,
+  ICON_SETTINGS_FILLED,
+  ICON_SPARKLES,
+  ICON_SPARKLES_FILLED,
 } from "./src/ui/icons";
 import { PageHeader } from "./src/ui/PageHeader";
 
@@ -39,7 +43,7 @@ const TABS: readonly TabDef[] = [
   {
     id: "collections",
     title: "收藏",
-    pageTitle: "我的收藏",
+    pageTitle: "收藏",
     icon: ICON_COLLECTIONS,
     selectedIcon: ICON_COLLECTIONS_FILLED,
   },
@@ -58,11 +62,18 @@ const TABS: readonly TabDef[] = [
     selectedIcon: ICON_SEARCH_FILLED,
   },
   {
-    id: "lab",
-    title: "验证",
-    pageTitle: "NSH PoC 验证",
-    icon: ICON_LAB,
-    selectedIcon: ICON_LAB_FILLED,
+    id: "next-season",
+    title: "下季度",
+    pageTitle: "新番预告",
+    icon: ICON_SPARKLES,
+    selectedIcon: ICON_SPARKLES_FILLED,
+  },
+  {
+    id: "settings",
+    title: "设置",
+    pageTitle: "设置",
+    icon: ICON_SETTINGS,
+    selectedIcon: ICON_SETTINGS_FILLED,
   },
 ];
 
@@ -84,7 +95,7 @@ function HomeShell() {
   return (
     <NavPage
       title={currentTabDef().pageTitle}
-      header={<PageHeader title={currentTabDef().pageTitle} subtitle="Bangumini · NSH + Rust SQLite" />}
+      header={<PageHeader title={currentTabDef().pageTitle} subtitle="Bangumini" />}
       headerStyle={{
         backgroundColor: token("background"),
         color: token("foreground"),
@@ -102,7 +113,10 @@ function HomeShell() {
           <If when={activeTab() === "search"}>
             <SearchPage />
           </If>
-          <If when={activeTab() === "lab"}>
+          <If when={activeTab() === "next-season"}>
+            <NextSeasonPage />
+          </If>
+          <If when={activeTab() === "settings"}>
             <MigrationLabPage />
           </If>
         </View>
@@ -157,6 +171,7 @@ function HomeShell() {
 function App() {
   setColorScheme("dark");
   void ensureCacheReady();
+  void bootstrapAiringOffsets();
   void initializeAuth();
 
   return (
@@ -176,7 +191,7 @@ function App() {
 }
 
 mount(() => (
-  <Window id="main" title="Bangumini NSH PoC">
+  <Window id="main" title="Bangumini">
     <App />
   </Window>
 ));

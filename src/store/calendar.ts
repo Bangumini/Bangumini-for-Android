@@ -1,7 +1,10 @@
 import { batch, computed, signal } from "nsh";
 import { getCalendar } from "../../shared/api/client";
 import type { CalendarItem, SubjectSmall } from "../../shared/api/types";
+import { applyCalendarAiringOffsets } from "../../shared/airing-offset";
+import { buildSubjectKeywords } from "../../shared/pinyin-keywords";
 import { getTodayBangumiWeekday, WEEKDAY_CN } from "../../shared/sort-collections";
+import { airingOffsets } from "./airing-offsets";
 import { readCache, writeCache } from "./cache";
 
 const CALENDAR_CACHE_KEY = "calendar";
@@ -20,7 +23,7 @@ export function getWeekdayOptions(nowMs = Date.now()): CalendarWeekdayOption[] {
   }));
 }
 
-const itemsSignal = signal<CalendarItem[]>([]);
+const rawItemsSignal = signal<CalendarItem[]>([]);
 const selectedWeekdaySignal = signal<number>(getTodayBangumiWeekday(Date.now()));
 const filterSignal = signal<string>("");
 const loadingSignal = signal<boolean>(false);
@@ -30,7 +33,12 @@ const loadedOnceSignal = signal<boolean>(false);
 
 let inflight: Promise<void> | null = null;
 
-export const calendarDays = () => itemsSignal();
+export const calendarDays = computed<CalendarItem[]>(() => {
+  const raw = rawItemsSignal();
+  if (raw.length === 0) return raw;
+  return applyCalendarAiringOffsets(raw, airingOffsets());
+});
+
 export const selectedWeekday = () => selectedWeekdaySignal();
 export const calendarFilter = () => filterSignal();
 export const calendarLoading = () => loadingSignal();
@@ -45,16 +53,26 @@ export function setCalendarFilter(query: string) {
   filterSignal.set(query);
 }
 
+function matchesCalendarSearch(item: SubjectSmall, query: string): boolean {
+  const haystack = [
+    item.name ?? "",
+    item.name_cn ?? "",
+    ...buildSubjectKeywords(item.name_cn, item.name),
+  ]
+    .join(" ")
+    .toLowerCase();
+  return haystack.includes(query);
+}
+
 export const visibleCalendarItems = computed<SubjectSmall[]>(() => {
-  const days = itemsSignal();
+  const days = calendarDays();
   const query = filterSignal().trim().toLowerCase();
 
   if (query) {
     const matched: SubjectSmall[] = [];
     for (const day of days) {
       for (const item of day.items) {
-        const haystack = `${item.name_cn ?? ""} ${item.name ?? ""}`.toLowerCase();
-        if (haystack.includes(query)) {
+        if (matchesCalendarSearch(item, query)) {
           matched.push(item);
         }
       }
@@ -67,7 +85,7 @@ export const visibleCalendarItems = computed<SubjectSmall[]>(() => {
 });
 
 export async function ensureCalendarLoaded(): Promise<void> {
-  if (loadedOnceSignal() && itemsSignal().length > 0) return;
+  if (loadedOnceSignal() && rawItemsSignal().length > 0) return;
   await loadCalendar(false);
 }
 
@@ -75,7 +93,7 @@ export async function loadCalendar(force: boolean): Promise<void> {
   if (inflight) return inflight;
 
   inflight = (async () => {
-    const hasExisting = itemsSignal().length > 0;
+    const hasExisting = rawItemsSignal().length > 0;
     batch(() => {
       if (force && hasExisting) {
         refreshingSignal.set(true);
@@ -90,11 +108,10 @@ export async function loadCalendar(force: boolean): Promise<void> {
         const cached = await readCache<CalendarItem[]>(CALENDAR_CACHE_KEY, CALENDAR_CACHE_TTL_MS);
         if (cached && cached.length > 0) {
           batch(() => {
-            itemsSignal.set(cached);
+            rawItemsSignal.set(cached);
             loadingSignal.set(false);
             loadedOnceSignal.set(true);
           });
-          // 缓存命中后静默在后台拉取最新排期
           void fetchAndPersistCalendar(false);
           return;
         }
@@ -121,7 +138,7 @@ export async function loadCalendar(force: boolean): Promise<void> {
 async function fetchAndPersistCalendar(rethrow: boolean): Promise<void> {
   try {
     const fresh = await getCalendar();
-    itemsSignal.set(fresh);
+    rawItemsSignal.set(fresh);
     await writeCache(CALENDAR_CACHE_KEY, fresh);
   } catch (err) {
     if (rethrow) throw err;

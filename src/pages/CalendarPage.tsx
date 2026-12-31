@@ -1,7 +1,9 @@
 import { List, Text, View } from "nsh";
 import { Input } from "nsh/base";
+import { formatAiringOffsetDays } from "../../shared/airing-offset";
 import { WEEKDAY_CN } from "../../shared/sort-collections";
 import { openSubject } from "../nav";
+import { airingOffsets } from "../store/airing-offsets";
 import { getPreferredCoverUrl } from "../store/cache";
 import {
   calendarError,
@@ -45,7 +47,7 @@ export function CalendarPage() {
           testID="calendar-filter-input"
           value={calendarFilter()}
           onChange={({ value }) => setCalendarFilter(value)}
-          placeholder="筛选本周放送（中文名 / 原名）"
+          placeholder="搜索本周放送（中文名 / 原名 / 拼音）"
           class="rounded-(--radius) border border-input bg-card px-3 py-2 text-sm text-foreground placeholder:text-subtle"
         />
       </View>
@@ -75,26 +77,34 @@ export function CalendarPage() {
                 empty={
                   <EmptyState
                     title={calendarFilter().trim() ? "没有匹配条目" : "当天没有放送条目"}
-                    detail={calendarFilter().trim() ? "试试其他关键词或清空筛选" : "切换星期或下拉刷新试试"}
+                    detail={calendarFilter().trim() ? "试试其他关键词、拼音或清空筛选" : "切换星期或下拉刷新试试"}
                   />
                 }
               >
-                {(item) => (
-                  <SubjectCard
-                    testID={`calendar-subject-${item().id}`}
-                    title={item().name_cn || item().name}
-                    subtitle={item().name}
-                    coverUrl={getPreferredCoverUrl(item().images)}
-                    meta={[
-                      item().air_date || "日期未知",
-                      item().rating?.score
-                        ? `评分 ${item().rating!.score.toFixed(1)}`
-                        : "暂无评分",
-                      item().rank ? `#${item().rank}` : "无排名",
-                    ]}
-                    onPress={() => openSubject(item().id, item().name_cn || item().name)}
-                  />
-                )}
+                {(item) => {
+                  const offsetDays = () => airingOffsets()[item().id] ?? 0;
+                  return (
+                    <SubjectCard
+                      testID={`calendar-subject-${item().id}`}
+                      title={item().name_cn || item().name}
+                      subtitle={item().name}
+                      coverUrl={getPreferredCoverUrl(item().images)}
+                      badges={
+                        offsetDays() !== 0
+                          ? [{ text: `手动${formatAiringOffsetDays(offsetDays())}` }]
+                          : undefined
+                      }
+                      meta={[
+                        item().air_date || "日期未知",
+                        item().rating?.score
+                          ? `评分 ${item().rating!.score.toFixed(1)}`
+                          : "暂无评分",
+                        item().rank ? `#${item().rank}` : "无排名",
+                      ]}
+                      onPress={() => openSubject(item().id, item().name_cn || item().name)}
+                    />
+                  );
+                }}
               </List>
             }
           >

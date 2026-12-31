@@ -1,7 +1,7 @@
 import { signal } from "nsh";
 import { createNavStack } from "nsh/base";
 
-export type TabId = "collections" | "calendar" | "search" | "lab";
+export type TabId = "collections" | "calendar" | "search" | "next-season" | "settings";
 
 export type Route =
   | { name: "home" }

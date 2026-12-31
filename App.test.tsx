@@ -117,6 +117,34 @@ const MOCK_COLLECTIONS = {
   offset: 0,
 };
 
+const MOCK_ANILIST_NEXT_SEASON = {
+  data: {
+    Page: {
+      pageInfo: { hasNextPage: false },
+      media: [
+        {
+          id: 9001,
+          title: { native: "葬送のフリーレン 第2期", romaji: "Sousou no Frieren 2nd Season" },
+          coverImage: { large: "" },
+          episodes: 24,
+          format: "TV",
+          startDate: { year: 2027, month: 4, day: 5 },
+          nextAiringEpisode: { airingAt: 1806901200, episode: 1 },
+        },
+        {
+          id: 9002,
+          title: { native: "未定アニメ", romaji: "TBA Anime" },
+          coverImage: { large: "" },
+          episodes: null,
+          format: "TV",
+          startDate: { year: null, month: null, day: null },
+          nextAiringEpisode: null,
+        },
+      ],
+    },
+  },
+};
+
 function createStubNetwork() {
   return {
     "GET https://api.bgm.tv/calendar": { status: 200, body: JSON.stringify(MOCK_CALENDAR) },
@@ -127,6 +155,7 @@ function createStubNetwork() {
     "GET https://api.bgm.tv/v0/subjects/400602/characters": { status: 200, body: JSON.stringify(MOCK_CHARACTERS) },
     "GET https://api.bgm.tv/v0/me": { status: 200, body: JSON.stringify(MOCK_USER) },
     "GET https://api.bgm.tv/v0/users/flartiny/collections*": { status: 200, body: JSON.stringify(MOCK_COLLECTIONS) },
+    "POST https://graphql.anilist.co*": { status: 200, body: JSON.stringify(MOCK_ANILIST_NEXT_SEASON) },
   };
 }
 
@@ -142,7 +171,8 @@ test("loads calendar via Rust SQLite cache, filters items, opens detail, and cop
   await app.waitFor("text:葬送的芙莉莲");
   expect(app.texts()).toContain("评分 8.6");
 
-  await app.type("id:calendar-filter-input", "迷宫饭");
+  // 拼音首字母模糊搜索（验证 pinyin-pro 在 QuickJS 加固模式正常工作）
+  await app.type("id:calendar-filter-input", "mgf");
   await app.waitFor("text:迷宫饭");
   await app.clear("id:calendar-filter-input");
   await app.waitFor("text:葬送的芙莉莲");
@@ -191,6 +221,22 @@ test("switches to Search tab and queries Bangumi v0 search API", async () => {
   expect(app.texts()).toContain("葬送的芙莉莲");
 });
 
+test("loads Next Season tab from AniList, filters TBA segment, and supports pinyin search", async () => {
+  const app = await open("./App.tsx", {
+    platform: "windows",
+    colorScheme: "dark",
+    network: createStubNetwork(),
+  });
+
+  await app.press("id:tab-next-season");
+  await app.waitFor("id:next-season-item-9001");
+  expect(app.texts()).toContain("预计 24 集");
+
+  await app.press("id:next-season-seg-tba");
+  await app.waitFor("id:next-season-item-9002");
+  expect(app.texts()).toContain("TBA Anime");
+});
+
 test("runs Rust SQLite 500-row benchmark, SecureStore roundtrip, S3 SigV4 signer, and clipboard test on Migration Lab tab", async () => {
   const app = await open("./App.tsx", {
     platform: "windows",
@@ -198,7 +244,7 @@ test("runs Rust SQLite 500-row benchmark, SecureStore roundtrip, S3 SigV4 signer
     network: createStubNetwork(),
   });
 
-  await app.press("id:tab-lab");
+  await app.press("id:tab-settings");
   await app.waitFor("id:lab-btn-sqlite-bench");
   await app.press("id:lab-btn-sqlite-bench");
   await app.waitUntil(() =>

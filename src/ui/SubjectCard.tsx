@@ -11,6 +11,8 @@ export function SubjectCard(props: {
   coverUrl?: string | null;
   meta?: readonly string[];
   badges?: readonly SubjectCardBadge[];
+  progress?: string | null;
+  accentColor?: string | null;
   onPress?: () => void;
   onLongPress?: () => void;
   testID?: string;
@@ -21,6 +23,11 @@ export function SubjectCard(props: {
       onPress={props.onPress}
       onLongPress={props.onLongPress}
       testID={props.testID}
+      style={
+        props.accentColor
+          ? { borderLeftWidth: 4, borderLeftColor: props.accentColor }
+          : undefined
+      }
       class="flex-row gap-3 rounded-(--radius) border border-border bg-card p-3 transition-opacity active:opacity-75"
     >
       <View class="h-[92px] w-[68px] overflow-hidden rounded-(--radius-sm) bg-secondary">
@@ -78,6 +85,14 @@ export function SubjectCard(props: {
           <Text class="line-clamp-1 text-xs text-muted-foreground">
             {props.subtitle ?? ""}
           </Text>
+        </If>
+
+        <If when={props.progress}>
+          {(progress) => (
+            <Text class="line-clamp-1 text-xs font-semibold text-warning">
+              {progress()}
+            </Text>
+          )}
         </If>
 
         <If when={(props.meta?.length ?? 0) > 0}>

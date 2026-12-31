@@ -1,5 +1,6 @@
 import { Image, Overlay, Scroll, Text, View, windowSize, type ScrollRef } from "nsh";
 import { Button } from "nsh/base";
+import { Haptics } from "nsh/mobile";
 
 export function ImageViewerModal(props: {
   visible: boolean;
@@ -43,6 +44,17 @@ export function ImageViewerModal(props: {
                 onPress={(e) => {
                   if (e.clickCount >= 2) {
                     toggleZoom();
+                  } else if (currentZoom > 1.05 && scrollRef) {
+                    currentZoom = 1;
+                    scrollRef.zoomTo({ scale: 1, animated: true });
+                  } else {
+                    props.onClose();
+                  }
+                }}
+                onLongPress={() => {
+                  if (props.onSave) {
+                    Haptics.impact("light");
+                    props.onSave(imageUrl());
                   }
                 }}
                 class="items-center justify-center"
@@ -51,39 +63,22 @@ export function ImageViewerModal(props: {
                   src={imageUrl()}
                   style={{
                     width: windowSize().width,
-                    height: windowSize().height * 0.78,
+                    height: windowSize().height * 0.8,
                     objectFit: "contain",
                   }}
                 />
               </View>
             </Scroll>
 
-            <View class="absolute inset-x-0 top-0 flex-row items-center justify-between px-4 pt-[calc(env(safe-area-inset-top)+12px)] pb-3">
-              <If when={props.onSave}>
-                <Button
-                  testID="image-viewer-save"
-                  onPress={() => props.onSave?.(imageUrl())}
-                  class="rounded-full border border-border bg-card px-3.5 py-1.5 active:opacity-75"
-                >
-                  <Text class="text-xs font-bold text-primary">保存到相册</Text>
-                </Button>
-              </If>
-              <View class="flex-row items-center gap-2">
-                <Button
-                  testID="image-viewer-zoom"
-                  onPress={toggleZoom}
-                  class="rounded-full border border-border bg-card px-3 py-1.5 active:opacity-75"
-                >
-                  <Text class="text-xs font-semibold text-foreground">缩放</Text>
-                </Button>
-                <Button
-                  testID="image-viewer-close"
-                  onPress={props.onClose}
-                  class="rounded-full border border-border bg-card px-3 py-1.5 active:opacity-75"
-                >
-                  <Text class="text-xs font-bold text-foreground">关闭</Text>
-                </Button>
-              </View>
+            <View class="absolute top-0 right-0 px-4 pt-[calc(env(safe-area-inset-top)+12px)]">
+              <Button
+                testID="image-viewer-close"
+                accessibilityLabel="关闭"
+                onPress={props.onClose}
+                class="h-9 w-9 items-center justify-center rounded-full border border-border bg-card active:opacity-75"
+              >
+                <Text class="text-sm font-bold text-foreground">✕</Text>
+              </Button>
             </View>
           </View>
         </Overlay>

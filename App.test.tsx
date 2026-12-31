@@ -186,8 +186,9 @@ test("loads calendar via Rust SQLite cache, filters items, opens detail, and cop
   expect(app.texts()).toContain("斎藤圭一郎");
   expect(app.texts()).toContain("種﨑敦美");
 
+  // 长按标题复制并确认原生弹窗（不提供独立复制按钮）
   app.onDialog(() => "好的");
-  await app.press("id:detail-copy-action");
+  await app.longPress("id:detail-copy-title");
   await app.wait(50);
   expect(app.clipboard()).toBe("葬送的芙莉莲");
 

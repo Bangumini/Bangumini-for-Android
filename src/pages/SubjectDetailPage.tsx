@@ -112,15 +112,20 @@ export function SubjectDetailPage(props: { id: number; title?: string }) {
     return draft !== null && draft !== effectiveEpStatus();
   };
 
-  async function copyTitle(rawTitle: string) {
+  async function copyRawText(text: string) {
+    if (!text) return;
     Haptics.impact("light");
-    const formatted = await getSubjectTitleForCopy(rawTitle);
-    await Clipboard.writeText(formatted);
+    await Clipboard.writeText(text);
     await AlertDialog.show({
       title: "已复制到剪贴板",
-      description: formatted,
+      description: text,
       actions: [{ id: "ok", label: "好的", role: "default" }],
     });
+  }
+
+  async function copyTitle(rawTitle: string) {
+    const formatted = await getSubjectTitleForCopy(rawTitle);
+    await copyRawText(formatted);
   }
 
   async function openInBangumi() {
@@ -318,6 +323,13 @@ export function SubjectDetailPage(props: { id: number; title?: string }) {
                               onPress={() => {
                                 if (coverUrl()) viewerVisible.set(true);
                               }}
+                              onLongPress={() => {
+                                const url = coverUrl();
+                                if (url && canSaveToGallery()) {
+                                  Haptics.impact("light");
+                                  void saveCover(url);
+                                }
+                              }}
                               class="h-[146px] w-[104px] overflow-hidden rounded-(--radius-sm) bg-secondary active:opacity-80"
                             >
                               <If
@@ -340,9 +352,7 @@ export function SubjectDetailPage(props: { id: number; title?: string }) {
 
                             <View class="min-w-0 flex-1 gap-1.5">
                               <View
-                                role="button"
                                 testID="detail-copy-title"
-                                onPress={() => void copyTitle(subject().name_cn || subject().name)}
                                 onLongPress={() => void copyTitle(subject().name_cn || subject().name)}
                                 class="active:opacity-75"
                               >
@@ -352,9 +362,15 @@ export function SubjectDetailPage(props: { id: number; title?: string }) {
                               </View>
 
                               <If when={subject().name_cn && subject().name !== subject().name_cn}>
-                                <Text class="line-clamp-2 text-xs text-muted-foreground">
-                                  {subject().name}
-                                </Text>
+                                <View
+                                  testID="detail-copy-subtitle"
+                                  onLongPress={() => void copyRawText(subject().name)}
+                                  class="active:opacity-75"
+                                >
+                                  <Text class="line-clamp-2 text-xs text-muted-foreground">
+                                    {subject().name}
+                                  </Text>
+                                </View>
                               </If>
 
                               <View class="mt-1 flex-row flex-wrap gap-1.5">
@@ -389,36 +405,6 @@ export function SubjectDetailPage(props: { id: number; title?: string }) {
                                 </Text>
                               </If>
                             </View>
-                          </View>
-
-                          <View class="flex-row gap-2.5">
-                            <Button
-                              testID="detail-copy-action"
-                              onPress={() => void copyTitle(subject().name_cn || subject().name)}
-                              class="flex-1 items-center rounded-(--radius) border border-border bg-secondary py-2.5 active:opacity-75"
-                            >
-                              <Text class="text-sm font-semibold text-foreground">复制标题</Text>
-                            </Button>
-                            <If when={canSaveToGallery() ? coverUrl() : null}>
-                              {(url) => (
-                                <Button
-                                  testID="detail-save-cover"
-                                  onPress={() => void saveCover(url())}
-                                  class="flex-1 items-center rounded-(--radius) border border-border bg-secondary py-2.5 active:opacity-75"
-                                >
-                                  <Text class="text-sm font-semibold text-foreground">保存封面</Text>
-                                </Button>
-                              )}
-                            </If>
-                            <Button
-                              testID="detail-open-bgm"
-                              onPress={() => void openInBangumi()}
-                              class="flex-1 items-center rounded-(--radius) bg-primary py-2.5 active:bg-primary/85"
-                            >
-                              <Text class="text-sm font-bold text-primary-foreground">
-                                在 Bangumi 打开
-                              </Text>
-                            </Button>
                           </View>
 
                           <View class="gap-2.5 rounded-(--radius) border border-border bg-card p-3.5">
@@ -545,15 +531,23 @@ export function SubjectDetailPage(props: { id: number; title?: string }) {
                               <View class="gap-2 rounded-(--radius) border border-border bg-card p-3.5">
                                 <Each of={summaryBlocks()} key={(b) => b.id}>
                                   {(block) => (
-                                    <Text
-                                      class={
-                                        block().type === "heading"
-                                          ? "pt-1 text-xs font-bold text-primary"
-                                          : "text-sm leading-6 text-muted-foreground"
-                                      }
+                                    <View
+                                      onLongPress={() => {
+                                        if (block().type === "paragraph") {
+                                          void copyRawText(block().text);
+                                        }
+                                      }}
                                     >
-                                      {block().text}
-                                    </Text>
+                                      <Text
+                                        class={
+                                          block().type === "heading"
+                                            ? "pt-1 text-xs font-bold text-primary"
+                                            : "text-sm leading-6 text-muted-foreground"
+                                        }
+                                      >
+                                        {block().text}
+                                      </Text>
+                                    </View>
                                   )}
                                 </Each>
                               </View>
@@ -593,7 +587,10 @@ export function SubjectDetailPage(props: { id: number; title?: string }) {
                               <View class="gap-2">
                                 <Each of={cast()} key={(c) => c.id}>
                                   {(ch) => (
-                                    <View class="flex-row items-center justify-between rounded-(--radius) border border-border bg-card px-3 py-2.5">
+                                    <View
+                                      onLongPress={() => void copyRawText(ch().name)}
+                                      class="flex-row items-center justify-between rounded-(--radius) border border-border bg-card px-3 py-2.5 active:opacity-80"
+                                    >
                                       <View class="min-w-0 flex-1 pr-2">
                                         <Text class="line-clamp-1 text-sm font-semibold text-foreground">
                                           {ch().name}
@@ -618,7 +615,10 @@ export function SubjectDetailPage(props: { id: number; title?: string }) {
                               <View class="gap-2">
                                 <Each of={staff()} key={(p) => `${p.id}-${p.relation}`}>
                                   {(person) => (
-                                    <View class="flex-row items-center justify-between rounded-(--radius) border border-border bg-card px-3 py-2">
+                                    <View
+                                      onLongPress={() => void copyRawText(person().name)}
+                                      class="flex-row items-center justify-between rounded-(--radius) border border-border bg-card px-3 py-2 active:opacity-80"
+                                    >
                                       <Text class="line-clamp-1 text-xs text-muted-foreground">
                                         {person().relation}
                                       </Text>
@@ -631,6 +631,14 @@ export function SubjectDetailPage(props: { id: number; title?: string }) {
                               </View>
                             </View>
                           </If>
+
+                          <Button
+                            testID="detail-open-bgm"
+                            onPress={() => void openInBangumi()}
+                            class="items-center rounded-(--radius) border border-primary bg-card py-2.5 active:opacity-75"
+                          >
+                            <Text class="text-sm font-bold text-primary">在浏览器中打开</Text>
+                          </Button>
                         </Scroll>
 
                         <ImageViewerModal

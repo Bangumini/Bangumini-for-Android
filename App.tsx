@@ -1,4 +1,4 @@
-import { mount, setColorScheme, Text, token, View } from "nsh";
+import { effect, lifecycle, mount, setColorScheme, Text, token, View } from "nsh";
 import { Button, NavPage, NavStack } from "nsh/base";
 import { Window } from "nsh/desktop";
 import {
@@ -7,12 +7,13 @@ import {
   isAvailable as isMobileAvailable,
   TabBar,
 } from "nsh/mobile";
+import { airingOffsetSync } from "./src/api/airing-offset-sync";
 import { activeTab, nav, setActiveTab, type TabId } from "./src/nav";
 import { CalendarPage } from "./src/pages/CalendarPage";
 import { CollectionsPage } from "./src/pages/CollectionsPage";
-import { MigrationLabPage } from "./src/pages/MigrationLabPage";
 import { NextSeasonPage } from "./src/pages/NextSeasonPage";
 import { SearchPage } from "./src/pages/SearchPage";
+import { SettingsPage } from "./src/pages/SettingsPage";
 import { SubjectDetailPage } from "./src/pages/SubjectDetailPage";
 import { bootstrapAiringOffsets } from "./src/store/airing-offsets";
 import { initializeAuth } from "./src/store/auth";
@@ -118,7 +119,7 @@ function HomeShell() {
             <NextSeasonPage />
           </If>
           <If when={activeTab() === "settings"}>
-            <MigrationLabPage />
+            <SettingsPage />
           </If>
         </View>
 
@@ -176,6 +177,10 @@ function App() {
   void ensureCacheReady();
   void bootstrapAiringOffsets();
   void initializeAuth();
+
+  effect(() => {
+    airingOffsetSync.setAppActive(lifecycle() === "active");
+  });
 
   return (
     <View class="flex-1 bg-background">

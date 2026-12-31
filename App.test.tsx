@@ -274,7 +274,14 @@ test("runs Rust SQLite 500-row benchmark, SecureStore roundtrip, S3 SigV4 signer
   );
 
   await app.press("id:lab-btn-clipboard");
-  await app.waitFor("text:Clipboard 读写成功：Bangumini-NSH PoC (windows)");
+  await app.waitFor("text:Clipboard 读写成功：Bangumini-NSH (windows)");
+
+  // 验证偏好开关与缓存清理
+  await app.press("id:pref-cross-season");
+  await app.press("id:settings-clean-expired");
+  await app.waitUntil(() =>
+    app.texts().some((line) => line.startsWith("已清理 ")),
+  );
 });
 
 test("boots cleanly under Android platform profile with native TabBar", async () => {

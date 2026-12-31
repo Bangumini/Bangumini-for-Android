@@ -11,6 +11,9 @@
   },
   "theme": "theme.json",
   "schemes": ["bangumini"],
+  "android": {
+    "permissions": ["REQUEST_INSTALL_PACKAGES"]
+  },
   "statusBar": {
     "foreground": "light"
   },

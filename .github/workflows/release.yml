@@ -21,31 +21,55 @@ jobs:
 
       - uses: actions/setup-java@v4
         with:
-          java-version: '17'
-          distribution: 'temurin'
+          java-version: "17"
+          distribution: "temurin"
 
-      - name: Get version
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - uses: native-shell/setup-nsh@v1
+        with:
+          version: "0.12"
+          components: android
+
+      - name: Cache Cargo and NSH Rust build artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ext/bangumini-native/target
+            .nsh/rust
+          key: ${{ runner.os }}-nsh-rust-${{ hashFiles('ext/bangumini-native/Cargo.lock', 'nsh.json') }}
+          restore-keys: |
+            ${{ runner.os }}-nsh-rust-
+
+      - name: Verify version
         id: meta
         run: |
-          VERSION=$(node -p "require('./package.json').version")
+          VERSION=$(node -p "require('./nsh.json').version")
           if [ "${GITHUB_REF_TYPE}" = "tag" ] && [ "${GITHUB_REF_NAME}" != "v${VERSION}" ]; then
-            echo "::error::Git tag ${GITHUB_REF_NAME} does not match package.json version ${VERSION}"
+            echo "::error::Git tag ${GITHUB_REF_NAME} does not match nsh.json version ${VERSION}"
             exit 1
           fi
           echo "version=$VERSION" >> $GITHUB_OUTPUT
 
-      - name: Setup Android SDK
+      - name: Setup Android SDK & NDK
         uses: android-actions/setup-android@v3
         with:
           packages: >-
-            platforms;android-35
-            build-tools;35.0.0
-            ndk;26.1.10909125
+            platforms;android-36
+            build-tools;36.0.0
+            ndk;28.2.13676358
 
       - run: npm ci
 
-      - name: Expo prebuild (generate native project)
-        run: npx expo prebuild --platform android --no-install
+      - name: Run shared tests, NSH typecheck, and headless UI tests
+        run: |
+          npm run test:shared
+          nsh check
+          nsh test
 
       - name: Decode release keystore
         env:
@@ -55,31 +79,18 @@ jobs:
             echo "::error::Missing GitHub secret ANDROID_RELEASE_KEYSTORE_BASE64"
             exit 1
           fi
-          echo "$ANDROID_RELEASE_KEYSTORE_BASE64" | base64 --decode > android/app/release.keystore
+          echo "$ANDROID_RELEASE_KEYSTORE_BASE64" | base64 --decode > release.keystore
 
-      - name: Build APK
+      - name: Package Android arm64-v8a APK
         env:
-          ANDROID_RELEASE_STORE_FILE: release.keystore
-          ANDROID_RELEASE_STORE_PASSWORD: ${{ secrets.ANDROID_RELEASE_STORE_PASSWORD }}
+          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/28.2.13676358
+          NSH_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEYSTORE_PASSWORD }}
           ANDROID_RELEASE_KEY_ALIAS: ${{ secrets.ANDROID_RELEASE_KEY_ALIAS }}
-          ANDROID_RELEASE_KEY_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEY_PASSWORD }}
         run: |
-          for name in ANDROID_RELEASE_STORE_PASSWORD ANDROID_RELEASE_KEY_ALIAS ANDROID_RELEASE_KEY_PASSWORD; do
-            if [ -z "${!name}" ]; then
-              echo "::error::Missing GitHub secret $name"
-              exit 1
-            fi
-          done
-          cd android && ./gradlew assembleRelease
-
-      - name: Create latest.json
-        run: |
-          cat > latest.json <<'JSON'
-          {"version":"${{ steps.meta.outputs.version }}","url":"https://github.com/Bangumini/Bangumini-for-Android/releases/download/v${{ steps.meta.outputs.version }}/Bangumini-for-Android-${{ steps.meta.outputs.version }}.apk"}
-          JSON
-
-      - name: Rename APK
-        run: cp android/app/build/outputs/apk/release/app-release.apk "Bangumini-for-Android-${{ steps.meta.outputs.version }}.apk"
+          nsh package --target android --abi arm64-v8a \
+            --keystore release.keystore \
+            --key-alias "$ANDROID_RELEASE_KEY_ALIAS"
+          cp ".nsh/out/Bangumini.apk" "Bangumini-for-Android-${{ steps.meta.outputs.version }}.apk"
 
       - name: Create Draft Release
         uses: softprops/action-gh-release@v2
@@ -88,10 +99,9 @@ jobs:
           tag_name: "v${{ steps.meta.outputs.version }}"
           name: "Bangumini-for-Android v${{ steps.meta.outputs.version }}"
           body: |
-            适用于 Android arm64-v8a 设备。
+            适用于 Android arm64-v8a 设备（NSH + Rust 原生渲染引擎）。
 
             ## 安装
             下载 APK 文件后直接安装即可。
           files: |
             Bangumini-for-Android-*.apk
-            latest.json

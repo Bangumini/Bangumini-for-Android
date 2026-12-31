@@ -1,0 +1,450 @@
+use std::path::Path;
+use std::sync::{Mutex, OnceLock};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use nsh_core::prelude::*;
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+
+struct DbState {
+    conn: Connection,
+    path: String,
+}
+
+static DB: OnceLock<Mutex<Option<DbState>>> = OnceLock::new();
+
+fn db_slot() -> &'static Mutex<Option<DbState>> {
+    DB.get_or_init(|| Mutex::new(None))
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn open_connection(path: &str) -> Result<DbState, String> {
+    let resolved = if path.trim().is_empty() || path == ":memory:" {
+        ":memory:".to_owned()
+    } else {
+        let p = Path::new(path);
+        if let Some(parent) = p.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("failed to create db directory: {e}"))?;
+        }
+        path.to_owned()
+    };
+
+    let conn = if resolved == ":memory:" {
+        Connection::open_in_memory().map_err(|e| format!("sqlite open_in_memory failed: {e}"))?
+    } else {
+        Connection::open(&resolved).map_err(|e| format!("sqlite open failed: {e}"))?
+    };
+
+    conn.execute_batch(
+        "
+        PRAGMA journal_mode = WAL;
+        PRAGMA synchronous = NORMAL;
+
+        CREATE TABLE IF NOT EXISTS kv_cache (
+            cache_key TEXT PRIMARY KEY,
+            payload_json TEXT NOT NULL,
+            updated_at INTEGER NOT NULL,
+            accessed_at INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS collections_cache (
+            subject_id INTEGER PRIMARY KEY,
+            collection_type INTEGER NOT NULL,
+            payload_json TEXT NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_collections_type
+            ON collections_cache (collection_type);
+        ",
+    )
+    .map_err(|e| format!("sqlite schema init failed: {e}"))?;
+
+    Ok(DbState {
+        conn,
+        path: resolved,
+    })
+}
+
+fn with_db<T>(f: impl FnOnce(&mut DbState) -> Result<T, String>) -> Result<T, String> {
+    let mut guard = db_slot()
+        .lock()
+        .map_err(|_| "sqlite mutex poisoned".to_owned())?;
+    if guard.is_none() {
+        *guard = Some(open_connection(":memory:")?);
+    }
+    let state = guard.as_mut().expect("db initialized");
+    f(state)
+}
+
+async fn run_blocking<T: Send + 'static>(
+    f: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    blocking(f)
+        .await
+        .map_err(|e| format!("blocking task failed: {e}"))?
+}
+
+#[derive(Deserialize)]
+struct CollectionRowInput {
+    subject_id: i64,
+    #[serde(rename = "type")]
+    collection_type: i32,
+}
+
+#[derive(Serialize)]
+struct CacheStats {
+    backend: &'static str,
+    sqlite_version: &'static str,
+    path: String,
+    kv_count: i64,
+    collection_count: i64,
+    db_bytes: u64,
+}
+
+/// Rust-backed SQLite cache replacing expo-sqlite for Bangumini.
+#[module]
+pub struct CacheDb;
+
+#[module]
+impl CacheDb {
+    /// Initializes SQLite at `db_path` (or `:memory:` when empty).
+    pub async fn init(db_path: String) -> Result<String, String> {
+        run_blocking(move || {
+            let state = open_connection(&db_path)?;
+            let resolved = state.path.clone();
+            let mut guard = db_slot()
+                .lock()
+                .map_err(|_| "sqlite mutex poisoned".to_owned())?;
+            *guard = Some(state);
+            Ok(resolved)
+        })
+        .await
+    }
+
+    /// Reads a cached JSON string by key. Pass `max_age_ms <= 0` to ignore TTL.
+    pub async fn get_value(key: String, max_age_ms: f64) -> Result<Option<String>, String> {
+        run_blocking(move || {
+            with_db(|state| {
+                let row: Option<(String, i64)> = state
+                    .conn
+                    .query_row(
+                        "SELECT payload_json, updated_at FROM kv_cache WHERE cache_key = ?1",
+                        params![&key],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()
+                    .map_err(|e| format!("sqlite get_value failed: {e}"))?;
+
+                let Some((payload, updated_at)) = row else {
+                    return Ok(None);
+                };
+
+                let now = now_ms();
+                if max_age_ms > 0.0 && (now - updated_at) as f64 > max_age_ms {
+                    return Ok(None);
+                }
+
+                let _ = state.conn.execute(
+                    "UPDATE kv_cache SET accessed_at = ?1 WHERE cache_key = ?2",
+                    params![now, &key],
+                );
+                Ok(Some(payload))
+            })
+        })
+        .await
+    }
+
+    /// Inserts or updates a cached JSON string.
+    pub async fn set_value(key: String, payload_json: String) -> Result<(), String> {
+        run_blocking(move || {
+            with_db(|state| {
+                let now = now_ms();
+                state
+                    .conn
+                    .execute(
+                        "INSERT INTO kv_cache (cache_key, payload_json, updated_at, accessed_at)
+                         VALUES (?1, ?2, ?3, ?3)
+                         ON CONFLICT(cache_key) DO UPDATE SET
+                             payload_json = excluded.payload_json,
+                             updated_at = excluded.updated_at,
+                             accessed_at = excluded.accessed_at",
+                        params![&key, &payload_json, now],
+                    )
+                    .map_err(|e| format!("sqlite set_value failed: {e}"))?;
+                Ok(())
+            })
+        })
+        .await
+    }
+
+    /// Deletes a single KV cache entry.
+    pub async fn delete_value(key: String) -> Result<(), String> {
+        run_blocking(move || {
+            with_db(|state| {
+                state
+                    .conn
+                    .execute("DELETE FROM kv_cache WHERE cache_key = ?1", params![&key])
+                    .map_err(|e| format!("sqlite delete_value failed: {e}"))?;
+                Ok(())
+            })
+        })
+        .await
+    }
+
+    /// Replaces cached collections for a type (or all when `collection_type == 0`) inside a transaction.
+    pub async fn replace_collections(
+        collection_type: i32,
+        items_json: String,
+    ) -> Result<u32, String> {
+        run_blocking(move || {
+            let items: Vec<serde_json::Value> = serde_json::from_str(&items_json)
+                .map_err(|e| format!("invalid collections json: {e}"))?;
+
+            with_db(|state| {
+                let now = now_ms();
+                let tx = state
+                    .conn
+                    .transaction()
+                    .map_err(|e| format!("sqlite transaction failed: {e}"))?;
+
+                if collection_type == 0 {
+                    tx.execute("DELETE FROM collections_cache", [])
+                        .map_err(|e| format!("sqlite clear collections failed: {e}"))?;
+                } else {
+                    tx.execute(
+                        "DELETE FROM collections_cache WHERE collection_type = ?1",
+                        params![collection_type],
+                    )
+                    .map_err(|e| format!("sqlite clear collection type failed: {e}"))?;
+                }
+
+                let mut written: u32 = 0;
+                {
+                    let mut stmt = tx
+                        .prepare(
+                            "INSERT OR REPLACE INTO collections_cache
+                             (subject_id, collection_type, payload_json, updated_at)
+                             VALUES (?1, ?2, ?3, ?4)",
+                        )
+                        .map_err(|e| format!("sqlite prepare failed: {e}"))?;
+
+                    for item in &items {
+                        let meta: CollectionRowInput = serde_json::from_value(item.clone())
+                            .map_err(|e| format!("collection item missing subject_id/type: {e}"))?;
+                        let serialized = serde_json::to_string(item)
+                            .map_err(|e| format!("serialize item failed: {e}"))?;
+                        stmt.execute(params![
+                            meta.subject_id,
+                            meta.collection_type,
+                            serialized,
+                            now
+                        ])
+                        .map_err(|e| format!("sqlite upsert collection failed: {e}"))?;
+                        written += 1;
+                    }
+                }
+
+                tx.commit()
+                    .map_err(|e| format!("sqlite commit failed: {e}"))?;
+                Ok(written)
+            })
+        })
+        .await
+    }
+
+    /// Reads cached collections as a JSON array (`collection_type == 0` reads all types).
+    pub async fn get_collections(collection_type: i32) -> Result<String, String> {
+        run_blocking(move || {
+            with_db(|state| {
+                let mut rows_out: Vec<String> = Vec::new();
+                if collection_type == 0 {
+                    let mut stmt = state
+                        .conn
+                        .prepare("SELECT payload_json FROM collections_cache ORDER BY updated_at DESC")
+                        .map_err(|e| format!("sqlite query failed: {e}"))?;
+                    let iter = stmt
+                        .query_map([], |r| r.get::<_, String>(0))
+                        .map_err(|e| format!("sqlite map failed: {e}"))?;
+                    for item in iter {
+                        rows_out.push(item.map_err(|e| format!("sqlite row failed: {e}"))?);
+                    }
+                } else {
+                    let mut stmt = state
+                        .conn
+                        .prepare(
+                            "SELECT payload_json FROM collections_cache
+                             WHERE collection_type = ?1
+                             ORDER BY updated_at DESC",
+                        )
+                        .map_err(|e| format!("sqlite query failed: {e}"))?;
+                    let iter = stmt
+                        .query_map(params![collection_type], |r| r.get::<_, String>(0))
+                        .map_err(|e| format!("sqlite map failed: {e}"))?;
+                    for item in iter {
+                        rows_out.push(item.map_err(|e| format!("sqlite row failed: {e}"))?);
+                    }
+                }
+                Ok(format!("[{}]", rows_out.join(",")))
+            })
+        })
+        .await
+    }
+
+    /// Runs a small write/read benchmark inside a single SQLite transaction and returns elapsed ms.
+    pub async fn benchmark(rows: u32) -> Result<f64, String> {
+        run_blocking(move || {
+            let count = rows.clamp(1, 5000);
+            let start = std::time::Instant::now();
+            with_db(|state| {
+                let now = now_ms();
+                let tx = state
+                    .conn
+                    .transaction()
+                    .map_err(|e| format!("bench tx failed: {e}"))?;
+                {
+                    let mut stmt = tx
+                        .prepare(
+                            "INSERT OR REPLACE INTO kv_cache
+                             (cache_key, payload_json, updated_at, accessed_at)
+                             VALUES (?1, ?2, ?3, ?3)",
+                        )
+                        .map_err(|e| format!("bench prepare failed: {e}"))?;
+                    for i in 0..count {
+                        let key = format!("__bench:{i}");
+                        let val = format!("{{\"index\":{i},\"title\":\"Benchmark Item {i}\"}}");
+                        stmt.execute(params![key, val, now])
+                            .map_err(|e| format!("bench insert failed: {e}"))?;
+                    }
+                }
+                let read_count: i64 = tx
+                    .query_row(
+                        "SELECT COUNT(*) FROM kv_cache WHERE cache_key LIKE '__bench:%'",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .map_err(|e| format!("bench read failed: {e}"))?;
+                tx.execute("DELETE FROM kv_cache WHERE cache_key LIKE '__bench:%'", [])
+                    .map_err(|e| format!("bench cleanup failed: {e}"))?;
+                tx.commit().map_err(|e| format!("bench commit failed: {e}"))?;
+                if read_count < count as i64 {
+                    return Err(format!("expected {count} bench rows, got {read_count}"));
+                }
+                Ok(start.elapsed().as_secs_f64() * 1000.0)
+            })
+        })
+        .await
+    }
+
+    /// Returns JSON stats for the Migration Lab diagnostics screen.
+    pub async fn stats() -> Result<String, String> {
+        run_blocking(move || {
+            with_db(|state| {
+                let kv_count: i64 = state
+                    .conn
+                    .query_row("SELECT COUNT(*) FROM kv_cache", [], |r| r.get(0))
+                    .map_err(|e| format!("sqlite count kv failed: {e}"))?;
+                let collection_count: i64 = state
+                    .conn
+                    .query_row("SELECT COUNT(*) FROM collections_cache", [], |r| r.get(0))
+                    .map_err(|e| format!("sqlite count collections failed: {e}"))?;
+                let db_bytes = if state.path == ":memory:" {
+                    0
+                } else {
+                    std::fs::metadata(&state.path).map(|m| m.len()).unwrap_or(0)
+                };
+
+                let payload = CacheStats {
+                    backend: "rusqlite (Rust nshm)",
+                    sqlite_version: rusqlite::version(),
+                    path: state.path.clone(),
+                    kv_count,
+                    collection_count,
+                    db_bytes,
+                };
+                serde_json::to_string(&payload).map_err(|e| format!("serialize stats failed: {e}"))
+            })
+        })
+        .await
+    }
+
+    /// Clears all tables and returns total deleted row count.
+    pub async fn clear_all() -> Result<u32, String> {
+        run_blocking(move || {
+            with_db(|state| {
+                let a = state
+                    .conn
+                    .execute("DELETE FROM kv_cache", [])
+                    .map_err(|e| format!("clear kv failed: {e}"))?;
+                let b = state
+                    .conn
+                    .execute("DELETE FROM collections_cache", [])
+                    .map_err(|e| format!("clear collections failed: {e}"))?;
+                Ok((a + b) as u32)
+            })
+        })
+        .await
+    }
+}
+
+#[native_module("bangumini-cache")]
+fn native(registry: &mut Registry) {
+    registry.module::<CacheDb>();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sqlite_kv_and_collections_roundtrip() {
+        let state = open_connection(":memory:").expect("open in-memory db");
+        let now = now_ms();
+        state
+            .conn
+            .execute(
+                "INSERT INTO kv_cache (cache_key, payload_json, updated_at, accessed_at)
+                 VALUES (?1, ?2, ?3, ?3)",
+                params!["calendar", "[1,2,3]", now],
+            )
+            .expect("insert kv");
+
+        let payload: String = state
+            .conn
+            .query_row(
+                "SELECT payload_json FROM kv_cache WHERE cache_key = ?1",
+                params!["calendar"],
+                |r| r.get(0),
+            )
+            .expect("select kv");
+        assert_eq!(payload, "[1,2,3]");
+
+        state
+            .conn
+            .execute(
+                "INSERT INTO collections_cache (subject_id, collection_type, payload_json, updated_at)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![400602_i64, 3_i32, "{\"subject_id\":400602,\"type\":3}", now],
+            )
+            .expect("insert collection");
+
+        let count: i64 = state
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM collections_cache WHERE collection_type = 3",
+                [],
+                |r| r.get(0),
+            )
+            .expect("count collections");
+        assert_eq!(count, 1);
+    }
+}

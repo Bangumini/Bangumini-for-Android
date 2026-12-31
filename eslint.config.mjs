@@ -5,7 +5,7 @@ import { defineConfig } from "eslint/config";
 export default defineConfig([
 	expoConfig,
 	{
-		ignores: ["android/**", ".expo/**"],
+		ignores: ["android/**", ".expo/**", "poc-nsh/**"],
 		rules: {
 			// 本项目使用 React 18，未启用 React Compiler。
 			"react/display-name": "off",

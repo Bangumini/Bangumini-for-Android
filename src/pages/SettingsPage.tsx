@@ -271,7 +271,7 @@ export function SettingsPage() {
       <View class="gap-3 rounded-(--radius-lg) border border-border bg-card p-4">
         <Text class="text-base font-extrabold text-card-foreground">版本更新与关于</Text>
         <Text class="text-xs text-muted-foreground">
-          {info.name || "Bangumini"} v{info.version || "1.0.12"}
+          {info.name || "Bangumini"} v{info.version || "2.0.0"}
         </Text>
 
         <If when={updateState() === "available" ? updateInfo() : null}>

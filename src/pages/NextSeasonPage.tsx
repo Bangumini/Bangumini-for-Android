@@ -1,7 +1,9 @@
 import { List, openUrl, Text, View } from "nsh";
 import { Input } from "nsh/base";
+import { CollectionTypeLabel } from "../../shared/api/types";
 import { WEEKDAY_CN } from "../../shared/sort-collections";
 import { openSubject } from "../nav";
+import { getCollectionForSubject } from "../store/collections";
 import {
   ensureNextSeasonLoaded,
   entriesForNextSeasonSegment,
@@ -22,7 +24,7 @@ import {
 import { formatAiringTime } from "../utils/date";
 import { EmptyState, ErrorState, LoadingState } from "../ui/ScreenState";
 import { SegmentedBar } from "../ui/SegmentedBar";
-import { SubjectCard } from "../ui/SubjectCard";
+import { SubjectCard, type SubjectCardBadge } from "../ui/SubjectCard";
 import { SwipePager } from "../ui/SwipePager";
 
 const SEGMENT_KEYS = NEXT_SEASON_SEGMENTS.map((s) => s.value);
@@ -106,28 +108,42 @@ export function NextSeasonPage() {
                       }
                       empty={<EmptyState title="没有匹配条目" detail="调整搜索词或左右滑动切换分组" />}
                     >
-                      {(item) => (
-                        <SubjectCard
-                          testID={`next-season-item-${item().id}`}
-                          title={item().nameCn ?? item().title.native}
-                          subtitle={item().title.romaji}
-                          coverUrl={item().cover?.replace(/^http:/i, "https:")}
-                          badges={[
-                            {
-                              text: item().weekday
-                                ? WEEKDAY_CN[item().weekday!].replace("星期", "周")
-                                : "TBA",
-                            },
-                          ]}
-                          progress={item().episodes ? `预计 ${item().episodes} 集` : null}
-                          meta={[
-                            item().format || "TV",
-                            formatNextSeasonStartDate(item()),
-                            item().airingAt ? formatAiringTime(item().airingAt) : "播出时间未定",
-                          ]}
-                          onPress={() => openEntry(item())}
-                        />
-                      )}
+                      {(item) => {
+                        const col = () =>
+                          item().bangumiId ? getCollectionForSubject(item().bangumiId!) : null;
+                        const badges = (): SubjectCardBadge[] => {
+                          const out: SubjectCardBadge[] = [];
+                          const c = col();
+                          if (c) {
+                            out.push({
+                              text: CollectionTypeLabel[c.type],
+                              tone: c.type === 3 ? "recent" : "default",
+                            });
+                          }
+                          out.push({
+                            text: item().weekday
+                              ? WEEKDAY_CN[item().weekday!].replace("星期", "周")
+                              : "TBA",
+                          });
+                          return out;
+                        };
+                        return (
+                          <SubjectCard
+                            testID={`next-season-item-${item().id}`}
+                            title={item().nameCn ?? item().title.native}
+                            subtitle={item().title.romaji}
+                            coverUrl={item().cover?.replace(/^http:/i, "https:")}
+                            badges={badges()}
+                            progress={item().episodes ? `预计 ${item().episodes} 集` : null}
+                            meta={[
+                              item().format || "TV",
+                              formatNextSeasonStartDate(item()),
+                              item().airingAt ? formatAiringTime(item().airingAt) : "播出时间未定",
+                            ]}
+                            onPress={() => openEntry(item())}
+                          />
+                        );
+                      }}
                     </List>
                   );
                 }}

@@ -4,7 +4,11 @@ import type { SortedCollection } from "./sort-collections";
 export type CollectionPatch = Partial<Pick<UserCollection, "ep_status" | "type">>;
 
 export function applyCollectionPatch(collection: UserCollection, patch: CollectionPatch): UserCollection {
-  return { ...collection, ...patch };
+  return {
+    ...collection,
+    ...(patch.type !== undefined ? { type: patch.type } : {}),
+    ...(patch.ep_status !== undefined ? { ep_status: patch.ep_status } : {}),
+  };
 }
 
 export function upsertCollection(

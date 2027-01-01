@@ -22,6 +22,10 @@ import {
   notifyCollectionSynced,
   subscribeCollectionSynced,
 } from "./collection-tasks";
+import {
+  getCollectionForSubject,
+  isRemoteCollectionStaleForSubject,
+} from "./collections";
 
 const DETAIL_CACHE_TTL_MS = 1000 * 60 * 60 * 24;
 
@@ -35,7 +39,7 @@ export interface SubjectDetailBundle {
 
 export function createSubjectDetailController(id: number) {
   const data = signal<SubjectDetailBundle | null>(null);
-  const collection = signal<UserCollection | null>(null);
+  const collection = signal<UserCollection | null>(getCollectionForSubject(id));
   const loading = signal<boolean>(true);
   const refreshing = signal<boolean>(false);
   const error = signal<string | null>(null);
@@ -51,11 +55,15 @@ export function createSubjectDetailController(id: number) {
   async function loadCollection(username: string) {
     try {
       const remote = await getUserCollection(username, id);
+      if (
+        getOptimisticPatchForSubject(id) ||
+        isRemoteCollectionStaleForSubject(id, username, remote)
+      ) {
+        return;
+      }
       collection.set(remote);
       await upsertCachedCollection(remote);
-      if (!getOptimisticPatchForSubject(id)) {
-        notifyCollectionSynced(remote, username);
-      }
+      notifyCollectionSynced(remote, username);
     } catch {
       // 404 表示未收藏，不视为错误
     }
@@ -80,7 +88,7 @@ export function createSubjectDetailController(id: number) {
           readCache<SubjectDetailBundle>(cacheKey, DETAIL_CACHE_TTL_MS),
           username ? readCachedCollection(id) : Promise.resolve(null),
         ]);
-        if (cachedCol) collection.set(cachedCol);
+        if (cachedCol && !collection()) collection.set(cachedCol);
         if (cachedBundle) {
           batch(() => {
             data.set(cachedBundle);

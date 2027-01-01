@@ -1,4 +1,4 @@
-import { batch, computed, signal } from "nsh";
+import { batch, computed, effect, signal } from "nsh";
 import { getAllUserCollections } from "../../shared/api/client";
 import type { CollectionType, PagedResponse, UserCollection } from "../../shared/api/types";
 import {
@@ -6,6 +6,7 @@ import {
   formatAiringOffsetDays,
 } from "../../shared/airing-offset";
 import {
+  applyCollectionPatch,
   mergeCollectionPatchIntoList,
   mergeConcurrentCollectionChanges,
   updateCollectionListForType,
@@ -59,6 +60,7 @@ interface SyncedCollectionEntry {
 const activeTypeSignal = signal<CollectionType>(3);
 const itemsByTypeSignal = signal<Partial<Record<CollectionType, UserCollection[]>>>({});
 const loadedTypesSignal = signal<Partial<Record<CollectionType, boolean>>>({});
+const cachedCollectionByIdSignal = signal<Record<number, UserCollection>>({});
 const syncedBySubjectIdSignal = signal<Record<number, SyncedCollectionEntry>>({});
 const filterSignal = signal<string>("");
 const loadingTypeSignal = signal<CollectionType | null>(null);
@@ -74,6 +76,7 @@ const inflightByType = new Map<CollectionType, Promise<void>>();
 const bgFetchInflightByType = new Map<CollectionType, Promise<void>>();
 const lastFetchedAtByType = new Map<CollectionType, number>();
 let syncedSubscriptionRegistered = false;
+let lastObservedAuthUsername: string | null = null;
 
 export const activeCollectionType = () => activeTypeSignal();
 export const collectionsFilter = () => filterSignal();
@@ -101,13 +104,42 @@ export function setCollectionsFilter(query: string) {
   filterSignal.set(query);
 }
 
+export async function hydrateAllCachedCollections(): Promise<void> {
+  if (!authLoggedIn()) return;
+  const cached = await readCachedCollections(0);
+  if (!authLoggedIn()) return;
+  const map: Record<number, UserCollection> = {};
+  for (const item of cached) {
+    map[item.subject_id] = item;
+  }
+  cachedCollectionByIdSignal.set(map);
+}
+
 export function initCollectionsSyncSubscription() {
   if (syncedSubscriptionRegistered) return;
   syncedSubscriptionRegistered = true;
+
+  effect(() => {
+    const username = authLoggedIn() ? (authUser()?.username ?? null) : null;
+    if (username === lastObservedAuthUsername) return;
+    lastObservedAuthUsername = username;
+    queueMicrotask(() => {
+      if (username) {
+        void hydrateAllCachedCollections();
+      } else {
+        resetCollectionsState();
+      }
+    });
+  });
+
   subscribeCollectionSynced((synced, username) => {
     const owner = username || authUser()?.username || "";
     const syncedAt = Date.now();
     batch(() => {
+      cachedCollectionByIdSignal.update((prev) => ({
+        ...prev,
+        [synced.subject_id]: synced,
+      }));
       if (owner) {
         syncedBySubjectIdSignal.update((prev) => ({
           ...prev,
@@ -134,6 +166,89 @@ export function initCollectionsSyncSubscription() {
       });
     });
   });
+}
+
+/** 当前账号所有条目的实时收藏索引（合并本地缓存、已加载分类、会话同步快照与待办队列乐观状态）。 */
+const collectionIndex = computed<Map<number, UserCollection>>(() => {
+  const index = new Map<number, UserCollection>();
+  if (!authLoggedIn()) return index;
+
+  const currentUsername = authUser()?.username ?? null;
+  const cachedMap = cachedCollectionByIdSignal();
+  for (const item of Object.values(cachedMap)) {
+    index.set(item.subject_id, item);
+  }
+
+  const allByType = itemsByTypeSignal();
+  for (const type of COLLECTION_TYPE_ORDER) {
+    const list = allByType[type];
+    if (!list) continue;
+    for (const item of list) {
+      index.set(item.subject_id, item);
+    }
+  }
+
+  const syncedMap = syncedBySubjectIdSignal();
+  for (const entry of Object.values(syncedMap)) {
+    if (currentUsername && entry.username !== currentUsername) continue;
+    index.set(entry.collection.subject_id, entry.collection);
+  }
+
+  const activeUserTasks = collectionTasks().filter(
+    (task) =>
+      task.status !== "done" &&
+      (!currentUsername || task.payload.username === currentUsername),
+  );
+  if (activeUserTasks.length > 0) {
+    const pendingIds = new Set<number>();
+    for (const task of activeUserTasks) {
+      pendingIds.add(task.payload.subjectId);
+      if (!index.has(task.payload.subjectId) && task.payload.subject) {
+        const initialType: CollectionType =
+          task.kind === "set-collection-type"
+            ? task.payload.nextType
+            : task.payload.markWatched
+              ? 2
+              : 3;
+        index.set(
+          task.payload.subjectId,
+          synthesizeFallbackCollection(task.payload.subject, initialType, 0),
+        );
+      }
+    }
+    for (const sid of pendingIds) {
+      const base = index.get(sid);
+      const patch = getOptimisticPatchForSubject(sid, activeUserTasks);
+      if (base && patch) {
+        index.set(sid, applyCollectionPatch(base, patch));
+      }
+    }
+  }
+
+  return index;
+});
+
+export function getCollectionForSubject(subjectId: number): UserCollection | null {
+  return collectionIndex().get(subjectId) ?? null;
+}
+
+export function getCollectionTypeForSubject(subjectId: number): CollectionType | null {
+  return collectionIndex().get(subjectId)?.type ?? null;
+}
+
+/** 若刚在本地同步过该条目且远端读接口返回不一致的旧状态，则返回 true 以避免回退。 */
+export function isRemoteCollectionStaleForSubject(
+  subjectId: number,
+  username: string,
+  remote: UserCollection,
+): boolean {
+  const entry = syncedBySubjectIdSignal()[subjectId];
+  if (!entry || entry.username !== username) return false;
+  if (Date.now() - entry.syncedAt >= RECENT_SYNC_GRACE_MS) return false;
+  return (
+    remote.type !== entry.collection.type ||
+    remote.ep_status !== entry.collection.ep_status
+  );
 }
 
 function matchesCollectionFilter(c: UserCollection, query: string): boolean {
@@ -440,6 +555,20 @@ async function fetchAndPersistCollections(
             return next;
           });
         }
+        cachedCollectionByIdSignal.update((prev) => {
+          const next = { ...prev };
+          const keepIds = new Set(finalData.map((item) => item.subject_id));
+          for (const [sidKey, existing] of Object.entries(next)) {
+            const sid = Number(sidKey);
+            if (existing.type === targetType && !keepIds.has(sid)) {
+              delete next[sid];
+            }
+          }
+          for (const item of finalData) {
+            next[item.subject_id] = item;
+          }
+          return next;
+        });
         itemsByTypeSignal.update((prev) => ({ ...prev, [targetType]: finalData }));
         loadedTypesSignal.update((prev) => ({ ...prev, [targetType]: true }));
       });
@@ -461,6 +590,7 @@ export function resetCollectionsState() {
   batch(() => {
     itemsByTypeSignal.set({});
     loadedTypesSignal.set({});
+    cachedCollectionByIdSignal.set({});
     syncedBySubjectIdSignal.set({});
     errorByTypeSignal.set({});
     loadingTypeSignal.set(null);

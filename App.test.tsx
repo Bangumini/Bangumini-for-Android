@@ -417,4 +417,59 @@ test("optimistically shows brand-new wish collection while sync is pending and m
   await app.waitFor("id:collection-subject-400602");
   expect(app.texts()).toContain("迷宫饭");
   expect(app.texts()).toContain("葬送的芙莉莲");
+
+  // 5. 切回日历页检查「想看」状态标签也已同步
+  await app.press("id:tab-calendar");
+  await app.waitFor("id:calendar-subject-428735");
+  expect(app.texts()).toContain("想看");
+});
+
+test("omits episode chip grid on detail page and syncs progress updates across detail, collections, calendar, and search", async () => {
+  const app = await open("./App.tsx", {
+    platform: "windows",
+    colorScheme: "dark",
+    network: createStubNetwork(),
+  });
+
+  // 1. 登录并加载「在看」列表（葬送的芙莉莲 12/28）
+  await app.press("id:tab-collections");
+  await app.waitFor("id:auth-token-input");
+  await app.type("id:auth-token-input", "demo-token-123");
+  await app.press("id:auth-token-submit");
+  await app.waitFor("id:collection-subject-400602");
+  expect(app.texts()).toContain("进度 12/28");
+
+  // 2. 打开详情页：确认不再列出集数表，点击 +1 并保存进度至 13/28
+  await app.press("id:collection-subject-400602");
+  await app.waitFor("id:detail-ep-plus");
+  expect(app.texts()).not.toContain("1");
+  expect(app.texts()).not.toContain("2");
+
+  await app.press("id:detail-ep-plus");
+  await app.waitFor("text:13 / 28 集");
+  await app.press("id:detail-ep-save");
+  await app.wait(80);
+  expect(app.texts()).toContain("13 / 28 集");
+
+  // 3. 返回收藏页：进度应立即更新为 13/28
+  await app.press("id:header-back");
+  await app.waitFor("id:collection-subject-400602");
+  expect(app.texts()).toContain("进度 13/28");
+
+  // 4. 切换到日历页：应立即展示「在看」标签与 13/28 进度
+  await app.press("id:tab-calendar");
+  await app.waitFor("id:weekday-1");
+  await app.press("id:weekday-1");
+  await app.waitFor("id:calendar-subject-400602");
+  expect(app.texts()).toContain("在看");
+  expect(app.texts()).toContain("进度 13/28");
+
+  // 5. 切换到搜索页：搜索后同样立即展示「在看」与 13/28 进度
+  await app.press("id:tab-search");
+  await app.waitFor("id:search-input");
+  await app.type("id:search-input", "芙莉莲");
+  await app.press("id:search-submit");
+  await app.waitFor("id:search-subject-400602");
+  expect(app.texts()).toContain("在看");
+  expect(app.texts()).toContain("进度 13/28");
 });

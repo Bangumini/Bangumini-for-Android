@@ -96,9 +96,9 @@ export function getOptimisticPatchForSubject(
   subjectId: number,
   tasks: readonly CollectionTask[] = tasksSignal(),
 ): CollectionPatch | null {
-  const matching = tasks.filter(
-    (task) => task.payload.subjectId === subjectId && task.status !== "done",
-  );
+  const matching = tasks
+    .filter((task) => task.payload.subjectId === subjectId && task.status !== "done")
+    .sort((a, b) => a.updatedAt - b.updatedAt || a.createdAt - b.createdAt);
   if (matching.length === 0) return null;
 
   let patch: CollectionPatch = {};
@@ -106,15 +106,16 @@ export function getOptimisticPatchForSubject(
     if (task.kind === "set-collection-type") {
       patch = { ...patch, type: task.payload.nextType };
     } else if (task.kind === "complete-progress") {
-      patch = {
+      const nextPatch: CollectionPatch = {
         ...patch,
         ep_status: task.payload.targetEp,
-        type: task.payload.markWatched
-          ? 2
-          : task.payload.ensureWatching
-            ? 3
-            : patch.type,
       };
+      if (task.payload.markWatched) {
+        nextPatch.type = 2;
+      } else if (task.payload.ensureWatching) {
+        nextPatch.type = 3;
+      }
+      patch = nextPatch;
     }
   }
   return patch;
@@ -265,9 +266,11 @@ async function executeTask(task: CollectionTask): Promise<void> {
     }
   }
 
+  const confirmedPatch = getOptimisticPatchForSubject(subjectId, [task]);
+
   try {
     const synced = await getUserCollection(username, subjectId);
-    const enriched: UserCollection =
+    let enriched: UserCollection =
       task.payload.subject && (!synced.subject.total_episodes || !synced.subject.eps)
         ? {
             ...synced,
@@ -278,23 +281,26 @@ async function executeTask(task: CollectionTask): Promise<void> {
             },
           }
         : synced;
+    // 远端写接口已返回 204，保护刚写入的状态与集数不被短暂滞后的读接口拉回旧值
+    if (confirmedPatch) {
+      enriched = applyCollectionPatch(enriched, confirmedPatch);
+    }
     await upsertCachedCollection(enriched);
     notifyCollectionSynced(enriched, username);
   } catch {
     // 远端写成功但拉回最新快照失败时，从本地缓存或条目预览合成快照，确保收藏页立即生效
-    const patch = getOptimisticPatchForSubject(subjectId, [task]);
     const existing = await readCachedCollection(subjectId);
     const base =
       existing ??
       (task.payload.subject
         ? synthesizeFallbackCollection(
             task.payload.subject,
-            patch?.type ?? 1,
-            patch?.ep_status ?? 0,
+            confirmedPatch?.type ?? 1,
+            confirmedPatch?.ep_status ?? 0,
           )
         : null);
     if (base) {
-      const fallback = patch ? applyCollectionPatch(base, patch) : base;
+      const fallback = confirmedPatch ? applyCollectionPatch(base, confirmedPatch) : base;
       const stamped: UserCollection = {
         ...fallback,
         updated_at: new Date().toISOString(),

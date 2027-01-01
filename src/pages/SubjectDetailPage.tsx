@@ -67,8 +67,8 @@ function getAirWeekdayLabel(weekday?: number, date?: string): string | null {
 
 function getTotalEpisodes(subject: Subject, episodes: readonly Episode[]): number {
   const mainCount = episodes.filter((ep) => ep.type === 0).length;
-  if (mainCount > 0) return mainCount;
-  return subject.total_episodes || subject.eps || 0;
+  const declared = subject.total_episodes || subject.eps || 0;
+  return Math.max(mainCount, declared);
 }
 
 export function SubjectDetailPage(props: { id: number; title?: string }) {
@@ -484,42 +484,6 @@ export function SubjectDetailPage(props: { id: number; title?: string }) {
                                   </Text>
                                 </Button>
                               </View>
-
-                              <If when={mainEpisodes().length > 0}>
-                                <View class="flex-row flex-wrap gap-1.5 pt-1">
-                                  <Each of={mainEpisodes().slice(0, 36)} key={(ep) => ep.id}>
-                                    {(ep, idx) => {
-                                      const epNumber = () => idx() + 1;
-                                      const watched = () => epNumber() <= displayedTargetEp();
-                                      return (
-                                        <Button
-                                          testID={`detail-ep-chip-${ep().sort}`}
-                                          selected={watched()}
-                                          onPress={() => {
-                                            Haptics.selection();
-                                            targetEpDraft.set(
-                                              epNumber() === displayedTargetEp()
-                                                ? Math.max(0, epNumber() - 1)
-                                                : epNumber(),
-                                            );
-                                          }}
-                                          class="min-w-[40px] items-center rounded-(--radius-sm) border border-border bg-secondary px-2 py-1.5 selected:border-primary selected:bg-primary-muted active:opacity-75"
-                                        >
-                                          <Text
-                                            class={
-                                              watched()
-                                                ? "text-xs font-bold text-primary"
-                                                : "text-xs font-medium text-muted-foreground"
-                                            }
-                                          >
-                                            {ep().sort + epOffset()}
-                                          </Text>
-                                        </Button>
-                                      );
-                                    }}
-                                  </Each>
-                                </View>
-                              </If>
                             </View>
                           </If>
 

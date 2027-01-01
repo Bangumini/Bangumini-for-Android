@@ -1,8 +1,9 @@
 import { List, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
-import { SubjectTypeLabel } from "../../shared/api/types";
+import { CollectionTypeLabel, SubjectTypeLabel } from "../../shared/api/types";
 import { openSubject } from "../nav";
 import { getPreferredCoverUrl } from "../store/cache";
+import { getCollectionForSubject } from "../store/collections";
 import {
   runSearchNow,
   SEARCH_TYPE_OPTIONS,
@@ -73,24 +74,51 @@ export function SearchPage() {
                     }
                     empty={<EmptyState title="没有搜索结果" detail="换个关键词或分类试试" />}
                   >
-                    {(item) => (
-                      <SubjectCard
-                        testID={`search-subject-${item().id}`}
-                        title={item().name_cn || item().name}
-                        subtitle={item().name}
-                        coverUrl={getPreferredCoverUrl(item().images)}
-                        meta={[
-                          SubjectTypeLabel[item().type] ?? "条目",
-                          item().date || "日期未知",
-                          item().rating?.score
-                            ? `评分 ${item().rating!.score.toFixed(1)}`
-                            : item().score
-                              ? `评分 ${item().score!.toFixed(1)}`
-                              : "暂无评分",
-                        ]}
-                        onPress={() => openSubject(item().id, item().name_cn || item().name)}
-                      />
-                    )}
+                    {(item) => {
+                      const col = () => getCollectionForSubject(item().id);
+                      const badges = () => {
+                        const c = col();
+                        if (!c) return undefined;
+                        return [
+                          {
+                            text: CollectionTypeLabel[c.type],
+                            tone: c.type === 3 ? ("recent" as const) : ("default" as const),
+                          },
+                        ];
+                      };
+                      const progress = () => {
+                        const c = col();
+                        if (!c || (c.type !== 3 && c.ep_status <= 0)) return null;
+                        const total =
+                          c.subject.total_episodes ||
+                          c.subject.eps ||
+                          item().total_episodes ||
+                          item().eps ||
+                          "?";
+                        return `进度 ${c.ep_status}/${total}`;
+                      };
+
+                      return (
+                        <SubjectCard
+                          testID={`search-subject-${item().id}`}
+                          title={item().name_cn || item().name}
+                          subtitle={item().name}
+                          coverUrl={getPreferredCoverUrl(item().images)}
+                          badges={badges()}
+                          progress={progress()}
+                          meta={[
+                            SubjectTypeLabel[item().type] ?? "条目",
+                            item().date || "日期未知",
+                            item().rating?.score
+                              ? `评分 ${item().rating!.score.toFixed(1)}`
+                              : item().score
+                                ? `评分 ${item().score!.toFixed(1)}`
+                                : "暂无评分",
+                          ]}
+                          onPress={() => openSubject(item().id, item().name_cn || item().name)}
+                        />
+                      );
+                    }}
                   </List>
                 }
               >

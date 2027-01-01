@@ -1,11 +1,12 @@
 import { List, Text, View } from "nsh";
 import { Input } from "nsh/base";
 import { formatAiringOffsetDays } from "../../shared/airing-offset";
-import type { SubjectSmall } from "../../shared/api/types";
+import { CollectionTypeLabel, type SubjectSmall } from "../../shared/api/types";
 import { WEEKDAY_CN } from "../../shared/sort-collections";
 import { openSubject } from "../nav";
 import { airingOffsets } from "../store/airing-offsets";
 import { getPreferredCoverUrl } from "../store/cache";
+import { getCollectionForSubject } from "../store/collections";
 import {
   calendarDays,
   calendarError,
@@ -23,7 +24,7 @@ import {
 } from "../store/calendar";
 import { EmptyState, ErrorState, LoadingState } from "../ui/ScreenState";
 import { SegmentedBar } from "../ui/SegmentedBar";
-import { SubjectCard } from "../ui/SubjectCard";
+import { SubjectCard, type SubjectCardBadge } from "../ui/SubjectCard";
 import { SwipePager } from "../ui/SwipePager";
 
 const WEEKDAY_PAGES = [1, 2, 3, 4, 5, 6, 7] as const;
@@ -36,17 +37,36 @@ export function CalendarPage() {
 
   function renderCard(item: () => SubjectSmall) {
     const offsetDays = () => airingOffsets()[item().id] ?? 0;
+    const collection = () => getCollectionForSubject(item().id);
+    const badges = (): SubjectCardBadge[] | undefined => {
+      const out: SubjectCardBadge[] = [];
+      const col = collection();
+      if (col) {
+        out.push({
+          text: CollectionTypeLabel[col.type],
+          tone: col.type === 3 ? "recent" : "default",
+        });
+      }
+      if (offsetDays() !== 0) {
+        out.push({ text: `手动${formatAiringOffsetDays(offsetDays())}` });
+      }
+      return out.length > 0 ? out : undefined;
+    };
+    const progress = (): string | null => {
+      const col = collection();
+      if (!col || (col.type !== 3 && col.ep_status <= 0)) return null;
+      const total = col.subject.total_episodes || col.subject.eps || "?";
+      return `进度 ${col.ep_status}/${total}`;
+    };
+
     return (
       <SubjectCard
         testID={`calendar-subject-${item().id}`}
         title={item().name_cn || item().name}
         subtitle={item().name}
         coverUrl={getPreferredCoverUrl(item().images)}
-        badges={
-          offsetDays() !== 0
-            ? [{ text: `手动${formatAiringOffsetDays(offsetDays())}` }]
-            : undefined
-        }
+        badges={badges()}
+        progress={progress()}
         meta={[
           item().air_date || "日期未知",
           item().rating?.score

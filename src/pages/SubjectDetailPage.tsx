@@ -194,6 +194,7 @@ export function SubjectDetailPage(props: { id: number; title?: string }) {
         subjectTitle: pageTitle(),
         previousType: controller.collection()?.type,
         nextType,
+        subject: controller.data()?.subject,
       });
     } finally {
       saving.set(false);
@@ -250,6 +251,7 @@ export function SubjectDetailPage(props: { id: number; title?: string }) {
         totalEp,
         ensureWatching: currentType !== 3,
         markWatched,
+        subject: controller.data()?.subject,
       });
       targetEpDraft.set(null);
     } finally {

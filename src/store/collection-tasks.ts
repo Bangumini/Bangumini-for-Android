@@ -5,11 +5,12 @@ import {
   patchSubjectEpisodes,
   postUserCollection,
 } from "../../shared/api/client";
-import type { CollectionType, UserCollection } from "../../shared/api/types";
-import type { CollectionPatch } from "../../shared/collection-cache";
+import type { CollectionType, Subject, UserCollection } from "../../shared/api/types";
+import { applyCollectionPatch, type CollectionPatch } from "../../shared/collection-cache";
 import {
   deletePersistentTask,
   listPersistentTasks,
+  readCachedCollection,
   recoverRunningTasks,
   upsertCachedCollection,
   upsertPersistentTask,
@@ -27,6 +28,7 @@ export interface SetCollectionTypePayload {
   subjectTitle: string;
   previousType?: CollectionType;
   nextType: CollectionType;
+  subject?: Subject;
 }
 
 export interface CompleteProgressPayload {
@@ -38,6 +40,26 @@ export interface CompleteProgressPayload {
   totalEp: number;
   ensureWatching: boolean;
   markWatched: boolean;
+  subject?: Subject;
+}
+
+export function synthesizeFallbackCollection(
+  subject: Subject,
+  type: CollectionType = 1,
+  epStatus = 0,
+): UserCollection {
+  return {
+    updated_at: new Date().toISOString(),
+    tags: [],
+    subject,
+    subject_id: subject.id,
+    vol_status: 0,
+    ep_status: epStatus,
+    subject_type: subject.type,
+    type,
+    rate: 0,
+    private: false,
+  };
 }
 
 export type CollectionTaskPayload = SetCollectionTypePayload | CompleteProgressPayload;
@@ -46,7 +68,7 @@ export type CollectionTask =
   | (PersistentTaskRow<SetCollectionTypePayload> & { kind: "set-collection-type" })
   | (PersistentTaskRow<CompleteProgressPayload> & { kind: "complete-progress" });
 
-type CollectionUpdatedListener = (collection: UserCollection) => void;
+type CollectionUpdatedListener = (collection: UserCollection, username: string) => void;
 
 const tasksSignal = signal<CollectionTask[]>([]);
 const collectionUpdatedListeners = new Set<CollectionUpdatedListener>();
@@ -64,9 +86,9 @@ export function subscribeCollectionSynced(listener: CollectionUpdatedListener): 
   };
 }
 
-function notifyCollectionSynced(collection: UserCollection) {
+export function notifyCollectionSynced(collection: UserCollection, username: string) {
   for (const listener of collectionUpdatedListeners) {
-    listener(collection);
+    listener(collection, username);
   }
 }
 
@@ -245,10 +267,41 @@ async function executeTask(task: CollectionTask): Promise<void> {
 
   try {
     const synced = await getUserCollection(username, subjectId);
-    await upsertCachedCollection(synced);
-    notifyCollectionSynced(synced);
+    const enriched: UserCollection =
+      task.payload.subject && (!synced.subject.total_episodes || !synced.subject.eps)
+        ? {
+            ...synced,
+            subject: {
+              ...synced.subject,
+              total_episodes: synced.subject.total_episodes || task.payload.subject.total_episodes,
+              eps: synced.subject.eps || task.payload.subject.eps,
+            },
+          }
+        : synced;
+    await upsertCachedCollection(enriched);
+    notifyCollectionSynced(enriched, username);
   } catch {
-    // 远端写成功但拉回最新快照失败时不回滚任务
+    // 远端写成功但拉回最新快照失败时，从本地缓存或条目预览合成快照，确保收藏页立即生效
+    const patch = getOptimisticPatchForSubject(subjectId, [task]);
+    const existing = await readCachedCollection(subjectId);
+    const base =
+      existing ??
+      (task.payload.subject
+        ? synthesizeFallbackCollection(
+            task.payload.subject,
+            patch?.type ?? 1,
+            patch?.ep_status ?? 0,
+          )
+        : null);
+    if (base) {
+      const fallback = patch ? applyCollectionPatch(base, patch) : base;
+      const stamped: UserCollection = {
+        ...fallback,
+        updated_at: new Date().toISOString(),
+      };
+      await upsertCachedCollection(stamped);
+      notifyCollectionSynced(stamped, username);
+    }
   }
 }
 

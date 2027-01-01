@@ -59,6 +59,20 @@ const MOCK_SUBJECT = {
   date: "2023-09-29",
 };
 
+const MOCK_SUBJECT_DUNGEON = {
+  id: 428735,
+  name: "ダンジョン飯",
+  name_cn: "迷宫饭",
+  type: 2,
+  images: { large: "", common: "", medium: "", small: "", grid: "" },
+  summary: "在迷宫中烹饪魔物的冒险物语。",
+  eps: 24,
+  total_episodes: 24,
+  rating: { total: 8000, count: {}, score: 8.3, rank: 45 },
+  rank: 45,
+  date: "2024-01-04",
+};
+
 const MOCK_EPISODES = {
   data: [
     { id: 1, subject_id: 400602, name: "冒険の終わり", name_cn: "冒险的终点", type: 0, sort: 1, ep: 1, airdate: "2023-09-29", duration: "24:00", status: "Air" },
@@ -145,21 +159,28 @@ const MOCK_ANILIST_NEXT_SEASON = {
   },
 };
 
-function createStubNetwork() {
+function createStubNetwork(overrides: Record<string, { status: number; body: string }> = {}) {
   return {
     "GET https://api.bgm.tv/calendar": { status: 200, body: JSON.stringify(MOCK_CALENDAR) },
     "POST https://api.bgm.tv/v0/search/subjects*": { status: 200, body: JSON.stringify(MOCK_SEARCH) },
     "GET https://api.bgm.tv/v0/subjects/400602": { status: 200, body: JSON.stringify(MOCK_SUBJECT) },
+    "GET https://api.bgm.tv/v0/subjects/428735": { status: 200, body: JSON.stringify(MOCK_SUBJECT_DUNGEON) },
     "GET https://api.bgm.tv/v0/episodes*": { status: 200, body: JSON.stringify(MOCK_EPISODES) },
     "GET https://api.bgm.tv/v0/subjects/400602/persons": { status: 200, body: JSON.stringify(MOCK_PERSONS) },
     "GET https://api.bgm.tv/v0/subjects/400602/characters": { status: 200, body: JSON.stringify(MOCK_CHARACTERS) },
     "GET https://api.bgm.tv/v0/subjects/400602/subjects": { status: 200, body: "[]" },
+    "GET https://api.bgm.tv/v0/subjects/428735/persons": { status: 200, body: "[]" },
+    "GET https://api.bgm.tv/v0/subjects/428735/characters": { status: 200, body: "[]" },
+    "GET https://api.bgm.tv/v0/subjects/428735/subjects": { status: 200, body: "[]" },
     "GET https://api.bgm.tv/v0/me": { status: 200, body: JSON.stringify(MOCK_USER) },
     "GET https://api.bgm.tv/v0/users/flartiny/collections/400602": { status: 200, body: JSON.stringify(MOCK_COLLECTIONS.data[0]) },
+    "GET https://api.bgm.tv/v0/users/flartiny/collections/428735": { status: 404, body: JSON.stringify({ title: "Not Found" }) },
     "GET https://api.bgm.tv/v0/users/flartiny/collections*": { status: 200, body: JSON.stringify(MOCK_COLLECTIONS) },
     "POST https://api.bgm.tv/v0/users/-/collections/400602": { status: 204, body: "" },
+    "POST https://api.bgm.tv/v0/users/-/collections/428735": { status: 204, body: "" },
     "PATCH https://api.bgm.tv/v0/users/-/collections/400602/episodes": { status: 204, body: "" },
     "POST https://graphql.anilist.co*": { status: 200, body: JSON.stringify(MOCK_ANILIST_NEXT_SEASON) },
+    ...overrides,
   };
 }
 
@@ -297,4 +318,103 @@ test("boots cleanly under Android platform profile with native TabBar", async ()
   await app.press("id:weekday-1");
   await app.waitFor("text:葬送的芙莉莲");
   expect(app.texts()).toContain("评分 8.6");
+});
+
+test("immediately shows newly collected subject in Collections tab even before remote list catches up", async () => {
+  const app = await open("./App.tsx", {
+    platform: "windows",
+    colorScheme: "dark",
+    network: createStubNetwork({
+      // 模拟条目初始未收藏（404），且列表接口只返回旧数据（缓存/CDN 滞后）
+      "GET https://api.bgm.tv/v0/users/flartiny/collections/428735": {
+        status: 404,
+        body: JSON.stringify({ title: "Not Found" }),
+      },
+      "GET https://api.bgm.tv/v0/users/flartiny/collections*": {
+        status: 200,
+        body: JSON.stringify(MOCK_COLLECTIONS),
+      },
+    }),
+  });
+
+  // 1. 先登录并加载一次「在看」列表（仅含芙莉莲）
+  await app.press("id:tab-collections");
+  await app.waitFor("id:auth-token-input");
+  await app.type("id:auth-token-input", "demo-token-123");
+  await app.press("id:auth-token-submit");
+  await app.waitFor("id:collection-subject-400602");
+
+  // 2. 切到日历打开未收藏条目「迷宫饭」，点击收藏为「在看」
+  await app.press("id:tab-calendar");
+  await app.waitFor("id:weekday-4");
+  await app.press("id:weekday-4");
+  await app.waitFor("id:calendar-subject-428735");
+  await app.press("id:calendar-subject-428735");
+  await app.waitFor("id:detail-status-3");
+  await app.press("id:detail-status-3");
+
+  // 3. 立即返回并切回收藏页，无需手动刷新就能看到「迷宫饭」
+  await app.press("id:header-back");
+  await app.press("id:tab-collections");
+  await app.waitFor("id:collection-subject-428735");
+  expect(app.texts()).toContain("迷宫饭");
+  expect(app.texts()).toContain("葬送的芙莉莲");
+});
+
+test("optimistically shows brand-new wish collection while sync is pending and moves existing status across tabs", async () => {
+  const emptyList = { data: [], total: 0, limit: 100, offset: 0 };
+  const movedFrieren = { ...MOCK_COLLECTIONS.data[0], type: 1 };
+
+  const app = await open("./App.tsx", {
+    platform: "windows",
+    colorScheme: "dark",
+    network: createStubNetwork({
+      // 迷宫饭 POST 返回 500 模拟离线/排队中，验证未同步完成前也能在未加载过的「想看」页立即看到
+      "POST https://api.bgm.tv/v0/users/-/collections/428735": {
+        status: 500,
+        body: "offline",
+      },
+      // 芙莉莲切换为「想看」同步成功
+      "GET https://api.bgm.tv/v0/users/flartiny/collections/400602": {
+        status: 200,
+        body: JSON.stringify(movedFrieren),
+      },
+      "GET https://api.bgm.tv/v0/users/flartiny/collections?subject_type=2&type=1*": {
+        status: 200,
+        body: JSON.stringify(emptyList),
+      },
+    }),
+  });
+
+  // 1. 登录并加载「在看」
+  await app.press("id:tab-collections");
+  await app.waitFor("id:auth-token-input");
+  await app.type("id:auth-token-input", "demo-token-123");
+  await app.press("id:auth-token-submit");
+  await app.waitFor("id:collection-subject-400602");
+
+  // 2. 将已有条目「葬送的芙莉莲」从「在看」改为「想看」
+  await app.press("id:collection-subject-400602");
+  await app.waitFor("id:detail-status-1");
+  await app.press("id:detail-status-1");
+  await app.press("id:header-back");
+
+  // 3. 再从日历将全新条目「迷宫饭」收藏为「想看」（即便网络写入失败仍在队列中）
+  await app.press("id:tab-calendar");
+  await app.waitFor("id:weekday-4");
+  await app.press("id:weekday-4");
+  await app.waitFor("id:calendar-subject-428735");
+  await app.press("id:calendar-subject-428735");
+  await app.waitFor("id:detail-status-1");
+  await app.press("id:detail-status-1");
+  await app.press("id:header-back");
+
+  // 4. 切回收藏页的「想看」分类，两者都应立即出现
+  await app.press("id:tab-collections");
+  await app.waitFor("id:collection-type-1");
+  await app.press("id:collection-type-1");
+  await app.waitFor("id:collection-subject-428735");
+  await app.waitFor("id:collection-subject-400602");
+  expect(app.texts()).toContain("迷宫饭");
+  expect(app.texts()).toContain("葬送的芙莉莲");
 });

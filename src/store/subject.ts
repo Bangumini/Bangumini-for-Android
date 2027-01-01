@@ -17,7 +17,11 @@ import type {
 } from "../../shared/api/types";
 import { authLoggedIn, authUser } from "./auth";
 import { readCache, readCachedCollection, upsertCachedCollection, writeCache } from "./cache";
-import { subscribeCollectionSynced } from "./collection-tasks";
+import {
+  getOptimisticPatchForSubject,
+  notifyCollectionSynced,
+  subscribeCollectionSynced,
+} from "./collection-tasks";
 
 const DETAIL_CACHE_TTL_MS = 1000 * 60 * 60 * 24;
 
@@ -49,6 +53,9 @@ export function createSubjectDetailController(id: number) {
       const remote = await getUserCollection(username, id);
       collection.set(remote);
       await upsertCachedCollection(remote);
+      if (!getOptimisticPatchForSubject(id)) {
+        notifyCollectionSynced(remote, username);
+      }
     } catch {
       // 404 表示未收藏，不视为错误
     }

@@ -1,11 +1,15 @@
 import { batch, computed, signal } from "nsh";
 import { getAllUserCollections } from "../../shared/api/client";
-import type { CollectionType, UserCollection } from "../../shared/api/types";
+import type { CollectionType, PagedResponse, UserCollection } from "../../shared/api/types";
 import {
   applyCollectionAiringOffsets,
   formatAiringOffsetDays,
 } from "../../shared/airing-offset";
-import { applyCollectionPatch, updateCollectionListForType } from "../../shared/collection-cache";
+import {
+  mergeCollectionPatchIntoList,
+  mergeConcurrentCollectionChanges,
+  updateCollectionListForType,
+} from "../../shared/collection-cache";
 import { buildSubjectKeywords } from "../../shared/pinyin-keywords";
 import {
   getDisplayLabel,
@@ -22,6 +26,7 @@ import {
   collectionTasks,
   getOptimisticPatchForSubject,
   subscribeCollectionSynced,
+  synthesizeFallbackCollection,
 } from "./collection-tasks";
 
 export const COLLECTION_STATUS_OPTIONS: readonly { value: CollectionType; label: string }[] = [
@@ -45,9 +50,16 @@ export interface DisplayCollectionItem {
   offsetBadge: string | null;
 }
 
+interface SyncedCollectionEntry {
+  username: string;
+  collection: UserCollection;
+  syncedAt: number;
+}
+
 const activeTypeSignal = signal<CollectionType>(3);
 const itemsByTypeSignal = signal<Partial<Record<CollectionType, UserCollection[]>>>({});
 const loadedTypesSignal = signal<Partial<Record<CollectionType, boolean>>>({});
+const syncedBySubjectIdSignal = signal<Record<number, SyncedCollectionEntry>>({});
 const filterSignal = signal<string>("");
 const loadingTypeSignal = signal<CollectionType | null>(null);
 const refreshingSignal = signal<boolean>(false);
@@ -55,8 +67,11 @@ const errorByTypeSignal = signal<Partial<Record<CollectionType, string | null>>>
 
 /** 收藏列表后台自动刷新冷却间隔（2 分钟；手动下拉刷新不受此限制）。 */
 const COLLECTIONS_AUTO_REFRESH_MIN_INTERVAL_MS = 120_000;
+/** 刚同步完成的收藏在非强制自动刷新时的保护窗口，避免略滞后的远端列表覆盖新收藏。 */
+const RECENT_SYNC_GRACE_MS = 30_000;
 
 const inflightByType = new Map<CollectionType, Promise<void>>();
+const bgFetchInflightByType = new Map<CollectionType, Promise<void>>();
 const lastFetchedAtByType = new Map<CollectionType, number>();
 let syncedSubscriptionRegistered = false;
 
@@ -86,23 +101,37 @@ export function setCollectionsFilter(query: string) {
   filterSignal.set(query);
 }
 
-function ensureSyncedSubscription() {
+export function initCollectionsSyncSubscription() {
   if (syncedSubscriptionRegistered) return;
   syncedSubscriptionRegistered = true;
-  subscribeCollectionSynced((synced) => {
-    itemsByTypeSignal.update((current) => {
-      const next: Partial<Record<CollectionType, UserCollection[]>> = { ...current };
-      for (const type of COLLECTION_TYPE_ORDER) {
-        const list = current[type];
-        if (!list) continue;
-        const updated = updateCollectionListForType(
-          { data: list, total: list.length, limit: 100, offset: 0 },
-          synced,
-          type,
-        );
-        if (updated) next[type] = updated.data;
+  subscribeCollectionSynced((synced, username) => {
+    const owner = username || authUser()?.username || "";
+    const syncedAt = Date.now();
+    batch(() => {
+      if (owner) {
+        syncedBySubjectIdSignal.update((prev) => ({
+          ...prev,
+          [synced.subject_id]: {
+            username: owner,
+            collection: synced,
+            syncedAt,
+          },
+        }));
       }
-      return next;
+      itemsByTypeSignal.update((current) => {
+        const next: Partial<Record<CollectionType, UserCollection[]>> = { ...current };
+        for (const type of COLLECTION_TYPE_ORDER) {
+          const list = current[type];
+          if (!list) continue;
+          const updated = updateCollectionListForType(
+            { data: list, total: list.length, limit: 100, offset: 0 },
+            synced,
+            type,
+          );
+          if (updated) next[type] = updated.data;
+        }
+        return next;
+      });
     });
   });
 }
@@ -119,21 +148,92 @@ function matchesCollectionFilter(c: UserCollection, query: string): boolean {
 }
 
 export function displayCollectionsForType(type: CollectionType): DisplayCollectionItem[] {
-  const rawList = itemsByTypeSignal()[type] ?? [];
+  const allByType = itemsByTypeSignal();
+  const rawList = allByType[type] ?? [];
+  const syncedMap = syncedBySubjectIdSignal();
+  const currentUsername = authUser()?.username ?? null;
   const offsets = airingOffsets();
   const pendingTasks = collectionTasks();
   const query = filterSignal().trim().toLowerCase();
 
-  if (rawList.length === 0) return [];
+  let page: PagedResponse<UserCollection> = {
+    data: rawList,
+    total: rawList.length,
+    limit: 100,
+    offset: 0,
+  };
 
-  const patched: UserCollection[] = [];
-  for (const item of rawList) {
-    const patch = getOptimisticPatchForSubject(item.subject_id, pendingTasks);
-    const merged = patch ? applyCollectionPatch(item, patch) : item;
-    if (merged.type !== type) continue;
-    if (query && !matchesCollectionFilter(merged, query)) continue;
-    patched.push(merged);
+  // 1. 合并本会话内已完成同步的收藏快照（覆盖未打开过的目标分类与从详情页新增的收藏）
+  for (const entry of Object.values(syncedMap)) {
+    if (currentUsername && entry.username !== currentUsername) continue;
+    page = updateCollectionListForType(page, entry.collection, type) ?? page;
   }
+
+  // 2. 合并仍在排队/同步中的乐观变更（支持全新收藏与跨状态切换）
+  const activeUserTasks = pendingTasks.filter(
+    (task) =>
+      task.status !== "done" &&
+      (!currentUsername || task.payload.username === currentUsername),
+  );
+
+  if (activeUserTasks.length > 0) {
+    const pendingSubjectIds = new Set<number>();
+    for (const task of activeUserTasks) {
+      pendingSubjectIds.add(task.payload.subjectId);
+    }
+
+    const fallbackBySubjectId = new Map<number, UserCollection>();
+    for (const otherType of COLLECTION_TYPE_ORDER) {
+      const list = allByType[otherType];
+      if (!list) continue;
+      for (const item of list) {
+        if (pendingSubjectIds.has(item.subject_id) && !fallbackBySubjectId.has(item.subject_id)) {
+          fallbackBySubjectId.set(item.subject_id, item);
+        }
+      }
+    }
+    for (const sid of pendingSubjectIds) {
+      const syncedEntry = syncedMap[sid];
+      if (
+        !fallbackBySubjectId.has(sid) &&
+        syncedEntry &&
+        (!currentUsername || syncedEntry.username === currentUsername)
+      ) {
+        fallbackBySubjectId.set(sid, syncedEntry.collection);
+      }
+    }
+    for (const task of activeUserTasks) {
+      const sid = task.payload.subjectId;
+      if (!fallbackBySubjectId.has(sid) && task.payload.subject) {
+        const initialType: CollectionType =
+          task.kind === "set-collection-type"
+            ? task.payload.nextType
+            : task.payload.markWatched
+              ? 2
+              : 3;
+        fallbackBySubjectId.set(
+          sid,
+          synthesizeFallbackCollection(task.payload.subject, initialType, 0),
+        );
+      }
+    }
+
+    for (const sid of pendingSubjectIds) {
+      const patch = getOptimisticPatchForSubject(sid, activeUserTasks);
+      if (!patch) continue;
+      page = mergeCollectionPatchIntoList({
+        data: page,
+        subjectId: sid,
+        patch,
+        collectionType: type,
+        fallbackCollection: fallbackBySubjectId.get(sid),
+      });
+    }
+  }
+
+  const patched = query
+    ? page.data.filter((item) => matchesCollectionFilter(item, query))
+    : page.data;
 
   if (patched.length === 0) return [];
 
@@ -176,7 +276,7 @@ export const displayCollections = computed<DisplayCollectionItem[]>(() =>
 );
 
 export async function ensureCollectionsLoaded(): Promise<void> {
-  ensureSyncedSubscription();
+  initCollectionsSyncSubscription();
   if (!authLoggedIn()) return;
   const type = activeTypeSignal();
   if (loadedTypesSignal()[type] && (itemsByTypeSignal()[type]?.length ?? 0) > 0) return;
@@ -187,7 +287,7 @@ export async function loadCollections(
   force: boolean,
   targetType: CollectionType = activeTypeSignal(),
 ): Promise<void> {
-  ensureSyncedSubscription();
+  initCollectionsSyncSubscription();
   const user = authUser();
   if (!user) return;
   const existing = inflightByType.get(targetType);
@@ -223,13 +323,19 @@ export async function loadCollections(
             if (loadingTypeSignal() === targetType) loadingTypeSignal.set(null);
           });
           if (Date.now() - lastFetched >= COLLECTIONS_AUTO_REFRESH_MIN_INTERVAL_MS) {
-            void fetchAndPersistCollections(user.username, targetType, false);
+            void fetchAndPersistCollections(user.username, targetType, {
+              rethrow: false,
+              force: false,
+            });
           }
           return;
         }
       }
 
-      await fetchAndPersistCollections(user.username, targetType, true);
+      await fetchAndPersistCollections(user.username, targetType, {
+        rethrow: true,
+        force,
+      });
     } catch (err) {
       const message = err instanceof Error ? err.message : "无法加载收藏列表";
       errorByTypeSignal.update((prev) => ({ ...prev, [targetType]: message }));
@@ -250,20 +356,104 @@ export async function loadCollections(
 async function fetchAndPersistCollections(
   username: string,
   targetType: CollectionType,
-  rethrow: boolean,
+  options: { rethrow: boolean; force: boolean },
 ): Promise<void> {
-  try {
-    const resp = await getAllUserCollections({ username, type: targetType });
-    const data = resp.data ?? [];
-    lastFetchedAtByType.set(targetType, Date.now());
-    await replaceCachedCollections(targetType, data);
-    batch(() => {
-      itemsByTypeSignal.update((prev) => ({ ...prev, [targetType]: data }));
-      loadedTypesSignal.update((prev) => ({ ...prev, [targetType]: true }));
-    });
-  } catch (err) {
-    if (rethrow) throw err;
+  if (!options.force) {
+    const existingBg = bgFetchInflightByType.get(targetType);
+    if (existingBg) return existingBg;
   }
+
+  const run = (async () => {
+    const requestStartedAt = Date.now();
+    const baselineList = itemsByTypeSignal()[targetType];
+    try {
+      const resp = await getAllUserCollections({ username, type: targetType });
+      const remoteData = resp.data ?? [];
+      let mergedPage: PagedResponse<UserCollection> = {
+        data: remoteData,
+        total: remoteData.length,
+        limit: 100,
+        offset: 0,
+      };
+
+      // 合并网络请求期间在内存中发生的并发收藏变更
+      const liveList = itemsByTypeSignal()[targetType];
+      if (baselineList && liveList) {
+        mergedPage = mergeConcurrentCollectionChanges({
+          data: mergedPage,
+          originalData: {
+            data: baselineList,
+            total: baselineList.length,
+            limit: 100,
+            offset: 0,
+          },
+          liveData: {
+            data: liveList,
+            total: liveList.length,
+            limit: 100,
+            offset: 0,
+          },
+          collectionType: targetType,
+        });
+      }
+
+      // 保护请求期间或刚刚完成同步的新收藏/状态切换，避免被略滞后的远端列表覆盖
+      const syncedSnapshot = syncedBySubjectIdSignal();
+      const remoteById = new Map(remoteData.map((item) => [item.subject_id, item]));
+      const pruneIds: number[] = [];
+
+      for (const [sidKey, entry] of Object.entries(syncedSnapshot)) {
+        if (entry.username !== username) continue;
+        const sid = Number(sidKey);
+        const syncedDuringRequest = entry.syncedAt >= requestStartedAt;
+        const withinRecentGrace =
+          !options.force && requestStartedAt - entry.syncedAt < RECENT_SYNC_GRACE_MS;
+
+        if (syncedDuringRequest || withinRecentGrace) {
+          mergedPage =
+            updateCollectionListForType(mergedPage, entry.collection, targetType) ?? mergedPage;
+        } else {
+          const remoteItem = remoteById.get(sid);
+          if (
+            options.force &&
+            (entry.collection.type === targetType || remoteItem !== undefined)
+          ) {
+            pruneIds.push(sid);
+          } else if (
+            remoteItem &&
+            remoteItem.type === entry.collection.type &&
+            remoteItem.ep_status === entry.collection.ep_status
+          ) {
+            pruneIds.push(sid);
+          }
+        }
+      }
+
+      const finalData = mergedPage.data;
+      lastFetchedAtByType.set(targetType, Date.now());
+      await replaceCachedCollections(targetType, finalData);
+      batch(() => {
+        if (pruneIds.length > 0) {
+          syncedBySubjectIdSignal.update((prev) => {
+            const next = { ...prev };
+            for (const id of pruneIds) delete next[id];
+            return next;
+          });
+        }
+        itemsByTypeSignal.update((prev) => ({ ...prev, [targetType]: finalData }));
+        loadedTypesSignal.update((prev) => ({ ...prev, [targetType]: true }));
+      });
+    } catch (err) {
+      if (options.rethrow) throw err;
+    }
+  })().finally(() => {
+    bgFetchInflightByType.delete(targetType);
+  });
+
+  if (!options.force) {
+    bgFetchInflightByType.set(targetType, run);
+  }
+  return run;
 }
 
 export function resetCollectionsState() {
@@ -271,6 +461,7 @@ export function resetCollectionsState() {
   batch(() => {
     itemsByTypeSignal.set({});
     loadedTypesSignal.set({});
+    syncedBySubjectIdSignal.set({});
     errorByTypeSignal.set({});
     loadingTypeSignal.set(null);
     filterSignal.set("");

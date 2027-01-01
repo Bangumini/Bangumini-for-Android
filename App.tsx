@@ -18,6 +18,7 @@ import { SubjectDetailPage } from "./src/pages/SubjectDetailPage";
 import { bootstrapAiringOffsets } from "./src/store/airing-offsets";
 import { initializeAuth } from "./src/store/auth";
 import { ensureCacheReady } from "./src/store/cache";
+import { initCollectionsSyncSubscription } from "./src/store/collections";
 import {
   ICON_CALENDAR,
   ICON_CALENDAR_FILLED,
@@ -174,6 +175,7 @@ function HomeShell() {
 
 function App() {
   setColorScheme("dark");
+  initCollectionsSyncSubscription();
   void ensureCacheReady();
   void bootstrapAiringOffsets();
   void initializeAuth();

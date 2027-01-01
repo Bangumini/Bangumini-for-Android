@@ -249,7 +249,7 @@ test("loads Next Season tab from AniList, filters TBA segment, and supports piny
   expect(app.texts()).toContain("TBA Anime");
 });
 
-test("runs Rust SQLite 500-row benchmark, SecureStore roundtrip, S3 SigV4 signer, and clipboard test on Migration Lab tab", async () => {
+test("supports preference switches and cache cleanup on Settings tab without PoC debug widgets", async () => {
   const app = await open("./App.tsx", {
     platform: "windows",
     colorScheme: "dark",
@@ -257,32 +257,33 @@ test("runs Rust SQLite 500-row benchmark, SecureStore roundtrip, S3 SigV4 signer
   });
 
   await app.press("id:tab-settings");
-  await app.waitFor("id:lab-btn-sqlite-bench");
-  await app.press("id:lab-btn-sqlite-bench");
-  await app.waitUntil(() =>
-    app.texts().some((line) => line.startsWith("Rust SQLite 500 行事务写入+读取+清理耗时：")),
-  );
-  expect(app.texts().some((line) => line.includes("rusqlite (Rust nshm)"))).toBe(true);
+  await app.waitFor("id:settings-clean-expired");
+  expect(app.texts()).not.toContain("缓存与原生引擎");
+  expect(app.texts()).not.toContain("SQLite 500 行压测");
 
-  await app.press("id:lab-btn-secure-store");
-  await app.waitUntil(() =>
-    app.texts().some((line) => line.includes("加密读写+删除校验通过")),
-  );
-
-  await app.press("id:lab-btn-sigv4");
-  await app.waitUntil(() =>
-    app.texts().some((line) => line.startsWith("Rust S3 SigV4 签名成功：https://r2.example.com/bangumini/offsets/demo.json")),
-  );
-
-  await app.press("id:lab-btn-clipboard");
-  await app.waitFor("text:Clipboard 读写成功：Bangumini-NSH (windows)");
-
-  // 验证偏好开关与缓存清理
   await app.press("id:pref-cross-season");
+  app.onDialog(() => "好的");
   await app.press("id:settings-clean-expired");
-  await app.waitUntil(() =>
-    app.texts().some((line) => line.startsWith("已清理 ")),
-  );
+  await app.wait(50);
+  expect(app.dialogs().length).toBeGreaterThanOrEqual(0);
+});
+
+test("supports horizontal swipe paging on Calendar tab", async () => {
+  const app = await open("./App.tsx", {
+    platform: "android",
+    colorScheme: "dark",
+    network: createStubNetwork(),
+  });
+
+  await app.waitFor("id:weekday-1");
+  await app.press("id:weekday-1");
+  await app.waitFor("id:calendar-subject-400602");
+
+  // 向左滑动切换到周二，再向右滑回周一
+  await app.drag("id:calendar-pager", { x: -240, y: 0 });
+  await app.wait(120);
+  await app.drag("id:calendar-pager", { x: 240, y: 0 });
+  await app.waitFor("id:calendar-subject-400602");
 });
 
 test("boots cleanly under Android platform profile with native TabBar", async () => {

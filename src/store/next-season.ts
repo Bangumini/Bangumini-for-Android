@@ -143,9 +143,12 @@ export function setNextSeasonSearch(value: string) {
   searchSignal.set(value);
 }
 
-export const visibleNextSeasonEntries = computed<SeasonEntry[]>(() => {
+export function hasNextSeasonEntries(): boolean {
+  return entriesSignal().length > 0;
+}
+
+export function entriesForNextSeasonSegment(seg: string): SeasonEntry[] {
   const all = entriesSignal();
-  const seg = segmentSignal();
   const query = searchSignal().trim().toLowerCase();
 
   let filtered: SeasonEntry[];
@@ -170,7 +173,11 @@ export const visibleNextSeasonEntries = computed<SeasonEntry[]>(() => {
       .toLowerCase();
     return haystack.includes(query);
   });
-});
+}
+
+export const visibleNextSeasonEntries = computed<SeasonEntry[]>(() =>
+  entriesForNextSeasonSegment(segmentSignal()),
+);
 
 export async function ensureNextSeasonLoaded(): Promise<void> {
   if (loadedOnceSignal() && entriesSignal().length > 0) return;

@@ -64,6 +64,11 @@ function matchesCalendarSearch(item: SubjectSmall, query: string): boolean {
   return haystack.includes(query);
 }
 
+export function itemsForCalendarWeekday(weekday: number): SubjectSmall[] {
+  const day = calendarDays().find((entry) => entry.weekday.id === weekday);
+  return day?.items ?? [];
+}
+
 export const visibleCalendarItems = computed<SubjectSmall[]>(() => {
   const days = calendarDays();
   const query = filterSignal().trim().toLowerCase();

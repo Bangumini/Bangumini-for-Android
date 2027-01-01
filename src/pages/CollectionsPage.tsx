@@ -1,7 +1,7 @@
 import { Clipboard, effect, List, signal, Text, View } from "nsh";
 import { AlertDialog, Button, Input } from "nsh/base";
 import { Haptics } from "nsh/mobile";
-import { SubjectTypeLabel } from "../../shared/api/types";
+import { SubjectTypeLabel, type CollectionType } from "../../shared/api/types";
 import { getSubjectTitleForCopy } from "../api/subject-title-copy";
 import { openSubject } from "../nav";
 import {
@@ -18,12 +18,14 @@ import { getPreferredCoverUrl } from "../store/cache";
 import {
   activeCollectionType,
   COLLECTION_STATUS_OPTIONS,
-  collectionsError,
+  COLLECTION_TYPE_ORDER,
   collectionsFilter,
-  collectionsLoading,
   collectionsRefreshing,
-  displayCollections,
+  collectionTypeError,
+  displayCollectionsForType,
   ensureCollectionsLoaded,
+  isCollectionTypeLoaded,
+  isCollectionTypeLoading,
   loadCollections,
   resetCollectionsState,
   setActiveCollectionType,
@@ -32,6 +34,7 @@ import {
 import { EmptyState, ErrorState, LoadingState } from "../ui/ScreenState";
 import { SegmentedBar } from "../ui/SegmentedBar";
 import { SubjectCard, type SubjectCardBadge } from "../ui/SubjectCard";
+import { SwipePager } from "../ui/SwipePager";
 
 export function CollectionsPage() {
   const tokenDraft = signal("");
@@ -43,6 +46,11 @@ export function CollectionsPage() {
       });
     }
   });
+
+  const activeTypeIndex = () => {
+    const idx = COLLECTION_TYPE_ORDER.indexOf(activeCollectionType());
+    return idx >= 0 ? idx : 0;
+  };
 
   async function submitToken() {
     const ok = await loginWithAccessToken(tokenDraft());
@@ -82,7 +90,7 @@ export function CollectionsPage() {
                 <View class="gap-2 rounded-(--radius-lg) border border-border bg-card p-5">
                   <Text class="text-lg font-extrabold text-card-foreground">登录 Bangumi</Text>
                   <Text class="text-xs leading-5 text-muted-foreground">
-                    登录后同步你的全部收藏与追番进度（凭据由 Android Keystore AES-256-GCM 加密保护）。
+                    登录后同步你的全部收藏与追番进度（凭据由 Android Keystore 加密保护）。
                   </Text>
 
                   <Button
@@ -163,93 +171,119 @@ export function CollectionsPage() {
                 />
               </View>
 
-              <If
-                when={collectionsLoading() && displayCollections().length === 0}
-                else={
-                  <If
-                    when={collectionsError() && displayCollections().length === 0}
-                    else={
-                      <List
-                        testID="collections-list"
-                        each={displayCollections()}
-                        keyExtractor={(row) => String(row.id)}
-                        estimatedItemSize={132}
-                        refreshing={collectionsRefreshing()}
-                        onRefresh={() => void loadCollections(true)}
-                        class="flex-1"
-                        contentClass="px-4 pt-1 pb-24 gap-2.5"
-                        header={
-                          <View class="pb-1">
-                            <Text class="text-xs font-semibold text-muted-foreground">
-                              共 {displayCollections().length} 部
-                            </Text>
-                          </View>
-                        }
-                        empty={
-                          <EmptyState
-                            title={collectionsFilter().trim() ? "没有匹配收藏" : "当前分类暂无收藏"}
-                            detail={collectionsFilter().trim() ? "试试其他关键词或清空筛选" : "下拉刷新或切换其他收藏状态"}
-                          />
-                        }
-                      >
-                        {(entry) => {
-                          const badges = (): SubjectCardBadge[] => {
-                            const out: SubjectCardBadge[] = [];
-                            if (entry().displayLabel) {
-                              out.push({ text: entry().displayLabel!, tone: "recent" });
-                            } else if (entry().groupLabel) {
-                              out.push({ text: entry().groupLabel! });
-                            }
-                            if (entry().offsetBadge) {
-                              out.push({ text: entry().offsetBadge! });
-                            }
-                            return out;
-                          };
-
-                          return (
-                            <SubjectCard
-                              testID={`collection-subject-${entry().id}`}
-                              title={entry().collection.subject.name_cn || entry().collection.subject.name}
-                              subtitle={entry().collection.subject.name}
-                              coverUrl={getPreferredCoverUrl(entry().collection.subject.images)}
-                              accentColor={entry().accentColor}
-                              badges={badges()}
-                              progress={`进度 ${entry().collection.ep_status}/${entry().collection.subject.total_episodes || entry().collection.subject.eps || "?"}`}
-                              meta={[
-                                SubjectTypeLabel[entry().collection.subject.type] ?? "条目",
-                                entry().collection.rate
-                                  ? `我的评分 ${entry().collection.rate}`
-                                  : entry().collection.subject.rating?.score
-                                    ? `站内 ${entry().collection.subject.rating!.score.toFixed(1)}`
-                                    : "未评分",
-                                entry().groupLabel ?? "已收藏",
-                              ]}
-                              onPress={() =>
-                                openSubject(
-                                  entry().id,
-                                  entry().collection.subject.name_cn || entry().collection.subject.name,
-                                )
-                              }
-                              onLongPress={() =>
-                                void copySubjectTitle(
-                                  entry().collection.subject.name_cn || entry().collection.subject.name,
-                                )
-                              }
-                            />
-                          );
-                        }}
-                      </List>
-                    }
-                  >
-                    <ErrorState
-                      message={collectionsError() ?? "加载收藏失败"}
-                      onRetry={() => void loadCollections(true)}
-                    />
-                  </If>
-                }
+              <SwipePager
+                testID="collections-pager"
+                accessibilityLabel="收藏状态翻页"
+                pages={COLLECTION_TYPE_ORDER}
+                index={activeTypeIndex()}
+                onChange={(idx) => {
+                  const nextType = COLLECTION_TYPE_ORDER[idx];
+                  if (nextType) setActiveCollectionType(nextType);
+                }}
               >
-                <LoadingState label="加载收藏中…" />
-              </If>
+                {(typeKey) => {
+                  const tabType = (): CollectionType => typeKey();
+                  const items = () => displayCollectionsForType(tabType());
+                  const loading = () =>
+                    (isCollectionTypeLoading(tabType()) || !isCollectionTypeLoaded(tabType())) &&
+                    items().length === 0;
+                  const err = () => collectionTypeError(tabType());
+
+                  return (
+                    <If
+                      when={loading()}
+                      else={
+                        <If
+                          when={Boolean(err()) && items().length === 0}
+                          else={
+                            <List
+                              testID={`collections-list-${tabType()}`}
+                              each={items()}
+                              keyExtractor={(row) => String(row.id)}
+                              estimatedItemSize={132}
+                              refreshing={collectionsRefreshing()}
+                              onRefresh={() => void loadCollections(true, tabType())}
+                              class="flex-1"
+                              contentClass="px-4 pt-1 pb-24 gap-2.5"
+                              header={
+                                <View class="pb-1">
+                                  <Text class="text-xs font-semibold text-muted-foreground">
+                                    共 {items().length} 部
+                                  </Text>
+                                </View>
+                              }
+                              empty={
+                                <EmptyState
+                                  title={collectionsFilter().trim() ? "没有匹配收藏" : "当前分类暂无收藏"}
+                                  detail={
+                                    collectionsFilter().trim()
+                                      ? "试试其他关键词或清空筛选"
+                                      : "下拉刷新或左右滑动切换收藏状态"
+                                  }
+                                />
+                              }
+                            >
+                              {(entry) => {
+                                const badges = (): SubjectCardBadge[] => {
+                                  const out: SubjectCardBadge[] = [];
+                                  if (entry().displayLabel) {
+                                    out.push({ text: entry().displayLabel!, tone: "recent" });
+                                  } else if (entry().groupLabel) {
+                                    out.push({ text: entry().groupLabel! });
+                                  }
+                                  if (entry().offsetBadge) {
+                                    out.push({ text: entry().offsetBadge! });
+                                  }
+                                  return out;
+                                };
+
+                                return (
+                                  <SubjectCard
+                                    testID={`collection-subject-${entry().id}`}
+                                    title={entry().collection.subject.name_cn || entry().collection.subject.name}
+                                    subtitle={entry().collection.subject.name}
+                                    coverUrl={getPreferredCoverUrl(entry().collection.subject.images)}
+                                    accentColor={entry().accentColor}
+                                    badges={badges()}
+                                    progress={`进度 ${entry().collection.ep_status}/${entry().collection.subject.total_episodes || entry().collection.subject.eps || "?"}`}
+                                    meta={[
+                                      SubjectTypeLabel[entry().collection.subject.type] ?? "条目",
+                                      entry().collection.rate
+                                        ? `我的评分 ${entry().collection.rate}`
+                                        : entry().collection.subject.rating?.score
+                                          ? `站内 ${entry().collection.subject.rating!.score.toFixed(1)}`
+                                          : "未评分",
+                                      entry().groupLabel ?? "已收藏",
+                                    ]}
+                                    onPress={() =>
+                                      openSubject(
+                                        entry().id,
+                                        entry().collection.subject.name_cn || entry().collection.subject.name,
+                                      )
+                                    }
+                                    onLongPress={() =>
+                                      void copySubjectTitle(
+                                        entry().collection.subject.name_cn || entry().collection.subject.name,
+                                      )
+                                    }
+                                  />
+                                );
+                              }}
+                            </List>
+                          }
+                        >
+                          <ErrorState
+                            message={err() ?? "加载收藏失败"}
+                            onRetry={() => void loadCollections(true, tabType())}
+                          />
+                        </If>
+                      }
+                    >
+                      <LoadingState label="加载收藏中…" />
+                    </If>
+                  );
+                }}
+              </SwipePager>
             </View>
           </If>
         }

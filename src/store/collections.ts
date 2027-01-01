@@ -32,6 +32,10 @@ export const COLLECTION_STATUS_OPTIONS: readonly { value: CollectionType; label:
   { value: 5, label: "抛弃" },
 ];
 
+export const COLLECTION_TYPE_ORDER: readonly CollectionType[] = COLLECTION_STATUS_OPTIONS.map(
+  (o) => o.value,
+);
+
 export interface DisplayCollectionItem {
   id: number;
   collection: UserCollection;
@@ -42,26 +46,36 @@ export interface DisplayCollectionItem {
 }
 
 const activeTypeSignal = signal<CollectionType>(3);
-const itemsSignal = signal<UserCollection[]>([]);
+const itemsByTypeSignal = signal<Partial<Record<CollectionType, UserCollection[]>>>({});
+const loadedTypesSignal = signal<Partial<Record<CollectionType, boolean>>>({});
 const filterSignal = signal<string>("");
-const loadingSignal = signal<boolean>(false);
+const loadingTypeSignal = signal<CollectionType | null>(null);
 const refreshingSignal = signal<boolean>(false);
-const errorSignal = signal<string | null>(null);
-const loadedTypeSignal = signal<CollectionType | null>(null);
+const errorByTypeSignal = signal<Partial<Record<CollectionType, string | null>>>({});
 
-let inflight: Promise<void> | null = null;
+const inflightByType = new Map<CollectionType, Promise<void>>();
 let syncedSubscriptionRegistered = false;
 
 export const activeCollectionType = () => activeTypeSignal();
 export const collectionsFilter = () => filterSignal();
-export const collectionsLoading = () => loadingSignal();
 export const collectionsRefreshing = () => refreshingSignal();
-export const collectionsError = () => errorSignal();
+
+export function isCollectionTypeLoading(type: CollectionType): boolean {
+  return loadingTypeSignal() === type;
+}
+
+export function collectionTypeError(type: CollectionType): string | null {
+  return errorByTypeSignal()[type] ?? null;
+}
+
+export function isCollectionTypeLoaded(type: CollectionType): boolean {
+  return Boolean(loadedTypesSignal()[type]);
+}
 
 export function setActiveCollectionType(type: CollectionType) {
   if (activeTypeSignal() === type) return;
   activeTypeSignal.set(type);
-  void loadCollections(false);
+  void loadCollections(false, type);
 }
 
 export function setCollectionsFilter(query: string) {
@@ -72,14 +86,19 @@ function ensureSyncedSubscription() {
   if (syncedSubscriptionRegistered) return;
   syncedSubscriptionRegistered = true;
   subscribeCollectionSynced((synced) => {
-    const type = activeTypeSignal();
-    itemsSignal.update((current) => {
-      const updated = updateCollectionListForType(
-        { data: current, total: current.length, limit: 100, offset: 0 },
-        synced,
-        type,
-      );
-      return updated?.data ?? current;
+    itemsByTypeSignal.update((current) => {
+      const next: Partial<Record<CollectionType, UserCollection[]>> = { ...current };
+      for (const type of COLLECTION_TYPE_ORDER) {
+        const list = current[type];
+        if (!list) continue;
+        const updated = updateCollectionListForType(
+          { data: list, total: list.length, limit: 100, offset: 0 },
+          synced,
+          type,
+        );
+        if (updated) next[type] = updated.data;
+      }
+      return next;
     });
   });
 }
@@ -95,16 +114,14 @@ function matchesCollectionFilter(c: UserCollection, query: string): boolean {
   return haystack.includes(query);
 }
 
-export const displayCollections = computed<DisplayCollectionItem[]>(() => {
-  const rawList = itemsSignal();
-  const type = activeTypeSignal();
+export function displayCollectionsForType(type: CollectionType): DisplayCollectionItem[] {
+  const rawList = itemsByTypeSignal()[type] ?? [];
   const offsets = airingOffsets();
   const pendingTasks = collectionTasks();
   const query = filterSignal().trim().toLowerCase();
 
   if (rawList.length === 0) return [];
 
-  // 叠加本地乐观更新补丁（后台任务未完成前即刻生效）
   const patched: UserCollection[] = [];
   for (const item of rawList) {
     const patch = getOptimisticPatchForSubject(item.subject_id, pendingTasks);
@@ -148,41 +165,49 @@ export const displayCollections = computed<DisplayCollectionItem[]>(() => {
       offsetBadge: offsetDays !== 0 ? `手动${formatAiringOffsetDays(offsetDays)}` : null,
     };
   });
-});
+}
+
+export const displayCollections = computed<DisplayCollectionItem[]>(() =>
+  displayCollectionsForType(activeTypeSignal()),
+);
 
 export async function ensureCollectionsLoaded(): Promise<void> {
   ensureSyncedSubscription();
   if (!authLoggedIn()) return;
-  if (loadedTypeSignal() === activeTypeSignal() && itemsSignal().length > 0) return;
-  await loadCollections(false);
+  const type = activeTypeSignal();
+  if (loadedTypesSignal()[type] && (itemsByTypeSignal()[type]?.length ?? 0) > 0) return;
+  await loadCollections(false, type);
 }
 
-export async function loadCollections(force: boolean): Promise<void> {
+export async function loadCollections(
+  force: boolean,
+  targetType: CollectionType = activeTypeSignal(),
+): Promise<void> {
   ensureSyncedSubscription();
   const user = authUser();
   if (!user) return;
-  if (inflight) return inflight;
+  const existing = inflightByType.get(targetType);
+  if (existing) return existing;
 
-  const targetType = activeTypeSignal();
-  inflight = (async () => {
-    const hasCurrent = loadedTypeSignal() === targetType && itemsSignal().length > 0;
+  const task = (async () => {
+    const hasCurrent = (itemsByTypeSignal()[targetType]?.length ?? 0) > 0;
     batch(() => {
       if (force && hasCurrent) {
         refreshingSignal.set(true);
       } else if (!hasCurrent) {
-        loadingSignal.set(true);
+        loadingTypeSignal.set(targetType);
       }
-      errorSignal.set(null);
+      errorByTypeSignal.update((prev) => ({ ...prev, [targetType]: null }));
     });
 
     try {
       if (!force) {
         const cached = await readCachedCollections(targetType);
-        if (cached.length > 0 && activeTypeSignal() === targetType) {
+        if (cached.length > 0) {
           batch(() => {
-            itemsSignal.set(cached);
-            loadedTypeSignal.set(targetType);
-            loadingSignal.set(false);
+            itemsByTypeSignal.update((prev) => ({ ...prev, [targetType]: cached }));
+            loadedTypesSignal.update((prev) => ({ ...prev, [targetType]: true }));
+            if (loadingTypeSignal() === targetType) loadingTypeSignal.set(null);
           });
           void fetchAndPersistCollections(user.username, targetType, false);
           return;
@@ -191,18 +216,20 @@ export async function loadCollections(force: boolean): Promise<void> {
 
       await fetchAndPersistCollections(user.username, targetType, true);
     } catch (err) {
-      errorSignal.set(err instanceof Error ? err.message : "无法加载收藏列表");
+      const message = err instanceof Error ? err.message : "无法加载收藏列表";
+      errorByTypeSignal.update((prev) => ({ ...prev, [targetType]: message }));
     } finally {
       batch(() => {
-        loadingSignal.set(false);
+        if (loadingTypeSignal() === targetType) loadingTypeSignal.set(null);
         refreshingSignal.set(false);
       });
     }
   })().finally(() => {
-    inflight = null;
+    inflightByType.delete(targetType);
   });
 
-  return inflight;
+  inflightByType.set(targetType, task);
+  return task;
 }
 
 async function fetchAndPersistCollections(
@@ -214,12 +241,10 @@ async function fetchAndPersistCollections(
     const resp = await getAllUserCollections({ username, type: targetType });
     const data = resp.data ?? [];
     await replaceCachedCollections(targetType, data);
-    if (activeTypeSignal() === targetType) {
-      batch(() => {
-        itemsSignal.set(data);
-        loadedTypeSignal.set(targetType);
-      });
-    }
+    batch(() => {
+      itemsByTypeSignal.update((prev) => ({ ...prev, [targetType]: data }));
+      loadedTypesSignal.update((prev) => ({ ...prev, [targetType]: true }));
+    });
   } catch (err) {
     if (rethrow) throw err;
   }
@@ -227,9 +252,10 @@ async function fetchAndPersistCollections(
 
 export function resetCollectionsState() {
   batch(() => {
-    itemsSignal.set([]);
-    loadedTypeSignal.set(null);
-    errorSignal.set(null);
+    itemsByTypeSignal.set({});
+    loadedTypesSignal.set({});
+    errorByTypeSignal.set({});
+    loadingTypeSignal.set(null);
     filterSignal.set("");
   });
 }

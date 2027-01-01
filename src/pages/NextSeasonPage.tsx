@@ -4,7 +4,9 @@ import { WEEKDAY_CN } from "../../shared/sort-collections";
 import { openSubject } from "../nav";
 import {
   ensureNextSeasonLoaded,
+  entriesForNextSeasonSegment,
   formatNextSeasonStartDate,
+  hasNextSeasonEntries,
   loadNextSeason,
   NEXT_SEASON_SEGMENTS,
   nextSeasonError,
@@ -15,19 +17,26 @@ import {
   nextSeasonSegment,
   setNextSeasonSearch,
   setNextSeasonSegment,
-  visibleNextSeasonEntries,
   type SeasonEntry,
 } from "../store/next-season";
 import { formatAiringTime } from "../utils/date";
 import { EmptyState, ErrorState, LoadingState } from "../ui/ScreenState";
 import { SegmentedBar } from "../ui/SegmentedBar";
 import { SubjectCard } from "../ui/SubjectCard";
+import { SwipePager } from "../ui/SwipePager";
+
+const SEGMENT_KEYS = NEXT_SEASON_SEGMENTS.map((s) => s.value);
 
 export function NextSeasonPage() {
   void ensureNextSeasonLoaded();
 
-  const currentSegmentLabel = () =>
-    NEXT_SEASON_SEGMENTS.find((s) => s.value === nextSeasonSegment())?.label ?? "全部";
+  const currentSegmentIndex = () => {
+    const idx = SEGMENT_KEYS.indexOf(nextSeasonSegment());
+    return idx >= 0 ? idx : 0;
+  };
+
+  const labelForSegment = (seg: string) =>
+    NEXT_SEASON_SEGMENTS.find((s) => s.value === seg)?.label ?? "全部";
 
   function openEntry(entry: SeasonEntry) {
     if (entry.bangumiId) {
@@ -55,58 +64,74 @@ export function NextSeasonPage() {
           testID="next-season-search-input"
           value={nextSeasonSearch()}
           onChange={({ value }) => setNextSeasonSearch(value)}
-          placeholder={`搜索${currentSegmentLabel()}（中文 / 日文 / 拼音）`}
+          placeholder={`搜索${labelForSegment(nextSeasonSegment())}（中文 / 日文 / 拼音）`}
           class="rounded-(--radius) border border-input bg-card px-3 py-2 text-sm text-foreground placeholder:text-subtle"
         />
       </View>
 
       <If
-        when={nextSeasonLoading() && visibleNextSeasonEntries().length === 0}
+        when={nextSeasonLoading() && !hasNextSeasonEntries()}
         else={
           <If
-            when={nextSeasonError() && visibleNextSeasonEntries().length === 0}
+            when={nextSeasonError() && !hasNextSeasonEntries()}
             else={
-              <List
-                testID="next-season-list"
-                each={visibleNextSeasonEntries()}
-                keyExtractor={(item) => String(item.id)}
-                estimatedItemSize={132}
-                refreshing={nextSeasonRefreshing()}
-                onRefresh={() => void loadNextSeason(true)}
-                class="flex-1"
-                contentClass="px-4 pt-1 pb-24 gap-2.5"
-                header={
-                  <View class="pb-1">
-                    <Text class="text-xs font-semibold text-muted-foreground">
-                      {currentSegmentLabel()} · 共 {visibleNextSeasonEntries().length} 部
-                    </Text>
-                  </View>
-                }
-                empty={<EmptyState title="没有匹配条目" detail="调整搜索词或切换分组" />}
+              <SwipePager
+                testID="next-season-pager"
+                accessibilityLabel="下季度新番分组翻页"
+                pages={SEGMENT_KEYS}
+                index={currentSegmentIndex()}
+                onChange={(idx) => {
+                  const key = SEGMENT_KEYS[idx];
+                  if (key) setNextSeasonSegment(key);
+                }}
               >
-                {(item) => (
-                  <SubjectCard
-                    testID={`next-season-item-${item().id}`}
-                    title={item().nameCn ?? item().title.native}
-                    subtitle={item().title.romaji}
-                    coverUrl={item().cover?.replace(/^http:/i, "https:")}
-                    badges={[
-                      {
-                        text: item().weekday
-                          ? WEEKDAY_CN[item().weekday!].replace("星期", "周")
-                          : "TBA",
-                      },
-                    ]}
-                    progress={item().episodes ? `预计 ${item().episodes} 集` : null}
-                    meta={[
-                      item().format || "TV",
-                      formatNextSeasonStartDate(item()),
-                      item().airingAt ? formatAiringTime(item().airingAt) : "播出时间未定",
-                    ]}
-                    onPress={() => openEntry(item())}
-                  />
-                )}
-              </List>
+                {(segKey) => {
+                  const entries = () => entriesForNextSeasonSegment(segKey());
+                  return (
+                    <List
+                      testID={`next-season-list-${segKey()}`}
+                      each={entries()}
+                      keyExtractor={(item) => String(item.id)}
+                      estimatedItemSize={132}
+                      refreshing={nextSeasonRefreshing()}
+                      onRefresh={() => void loadNextSeason(true)}
+                      class="flex-1"
+                      contentClass="px-4 pt-1 pb-24 gap-2.5"
+                      header={
+                        <View class="pb-1">
+                          <Text class="text-xs font-semibold text-muted-foreground">
+                            {labelForSegment(segKey())} · 共 {entries().length} 部
+                          </Text>
+                        </View>
+                      }
+                      empty={<EmptyState title="没有匹配条目" detail="调整搜索词或左右滑动切换分组" />}
+                    >
+                      {(item) => (
+                        <SubjectCard
+                          testID={`next-season-item-${item().id}`}
+                          title={item().nameCn ?? item().title.native}
+                          subtitle={item().title.romaji}
+                          coverUrl={item().cover?.replace(/^http:/i, "https:")}
+                          badges={[
+                            {
+                              text: item().weekday
+                                ? WEEKDAY_CN[item().weekday!].replace("星期", "周")
+                                : "TBA",
+                            },
+                          ]}
+                          progress={item().episodes ? `预计 ${item().episodes} 集` : null}
+                          meta={[
+                            item().format || "TV",
+                            formatNextSeasonStartDate(item()),
+                            item().airingAt ? formatAiringTime(item().airingAt) : "播出时间未定",
+                          ]}
+                          onPress={() => openEntry(item())}
+                        />
+                      )}
+                    </List>
+                  );
+                }}
+              </SwipePager>
             }
           >
             <ErrorState

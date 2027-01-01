@@ -1,13 +1,9 @@
 import {
   appInfo,
-  Clipboard,
   colorScheme,
-  fpsEnabled,
   openUrl,
-  platform,
   Scroll,
   setColorScheme,
-  setFpsEnabled,
   signal,
   Text,
   View,
@@ -20,7 +16,6 @@ import {
   installAndRestart,
   type AppUpdate,
 } from "nsh/updater";
-import { MediaGallery, OffsetSyncSigner, SecureStore } from "bangumini-native";
 import {
   isCrossSeasonCountEnabled,
   setCrossSeasonCountEnabled,
@@ -37,14 +32,7 @@ import {
   logout,
   startOAuthLogin,
 } from "../store/auth";
-import {
-  cleanupExpiredCache,
-  clearAllCache,
-  ensureCacheReady,
-  getCacheStats,
-  runSqliteBenchmark,
-  type SqliteCacheStats,
-} from "../store/cache";
+import { cleanupExpiredCache } from "../store/cache";
 import { resetCollectionsState } from "../store/collections";
 import { AiringOffsetSyncPanel } from "../ui/AiringOffsetSyncPanel";
 import { ToggleSwitch } from "../ui/ToggleSwitch";
@@ -62,8 +50,6 @@ export function SettingsPage() {
   const tokenDraft = signal("");
   const copyWithSeason = signal(true);
   const crossSeasonCount = signal(false);
-  const stats = signal<SqliteCacheStats | null>(null);
-  const diagLog = signal<string>("Rust SQLite + Android Keystore + SigV4 就绪");
 
   const updateState = signal<UpdateUiState>("idle");
   const updateInfo = signal<AppUpdate | null>(null);
@@ -74,15 +60,6 @@ export function SettingsPage() {
 
   void shouldCopySubjectTitleWithSeason().then((v) => copyWithSeason.set(v));
   void isCrossSeasonCountEnabled().then((v) => crossSeasonCount.set(v));
-
-  async function refreshStats() {
-    try {
-      stats.set(await getCacheStats());
-    } catch {
-      // ignore
-    }
-  }
-  void refreshStats();
 
   async function saveToken() {
     if (!tokenDraft().trim()) return;
@@ -105,17 +82,22 @@ export function SettingsPage() {
   }
 
   async function handleCleanupExpired() {
-    const deleted = await cleanupExpiredCache();
-    await refreshStats();
-    Haptics.notification("success");
-    diagLog.set(`已清理 ${deleted} 条过期 SQLite 缓存`);
-  }
-
-  async function handleClearAllCache() {
-    const deleted = await clearAllCache();
-    await refreshStats();
-    Haptics.notification("success");
-    diagLog.set(`已清空 SQLite 缓存（共删除 ${deleted} 条）`);
+    try {
+      const deleted = await cleanupExpiredCache();
+      Haptics.notification("success");
+      await AlertDialog.show({
+        title: "清理完成",
+        description: deleted > 0 ? `已清理 ${deleted} 条过期缓存` : "暂无过期缓存需要清理",
+        actions: [{ id: "ok", label: "好的", role: "default" }],
+      });
+    } catch (err) {
+      Haptics.notification("error");
+      await AlertDialog.show({
+        title: "清理失败",
+        description: err instanceof Error ? err.message : "请稍后重试",
+        actions: [{ id: "ok", label: "好的", role: "default" }],
+      });
+    }
   }
 
   async function handleCheckUpdate() {
@@ -167,65 +149,6 @@ export function SettingsPage() {
       updateError.set(err instanceof Error ? err.message : "启动安装失败");
       updateState.set("error");
     }
-  }
-
-  async function handleSqliteBench() {
-    const elapsedMs = await runSqliteBenchmark(500);
-    await refreshStats();
-    Haptics.notification("success");
-    diagLog.set(`Rust SQLite 500 行事务写入+读取+清理耗时：${elapsedMs.toFixed(2)} ms`);
-  }
-
-  async function handleSecureStoreSelfTest() {
-    await ensureCacheReady();
-    const key = "__settings_secure_probe";
-    const value = `secret-${Date.now()}`;
-    await SecureStore.setItem(key, value);
-    const readBack = await SecureStore.getItem(key);
-    await SecureStore.deleteItem(key);
-    const after = await SecureStore.getItem(key);
-    if (readBack !== value || after !== null) {
-      diagLog.set("SecureStore 校验失败");
-      return;
-    }
-    Haptics.notification("success");
-    diagLog.set(`SecureStore (${SecureStore.backend()}) 加密读写+删除校验通过`);
-  }
-
-  function handleSigV4SelfTest() {
-    const signed = JSON.parse(
-      OffsetSyncSigner.signS3Request(
-        JSON.stringify({
-          method: "PUT",
-          endpoint: "https://r2.example.com",
-          region: "auto",
-          bucket: "bangumini",
-          key: "offsets/demo.json",
-          forcePathStyle: true,
-          accessKeyId: "AKIA_DEMO",
-          secretAccessKey: "SECRET_DEMO",
-          body: "{\"version\":1}",
-          contentType: "application/json; charset=utf-8",
-          ifNoneMatch: "*",
-        }),
-      ),
-    ) as { url: string; headers: Record<string, string> };
-    const authHeader = signed.headers.authorization ?? "";
-    const ok = authHeader.startsWith("AWS4-HMAC-SHA256 ") && OffsetSyncSigner.validateStrongEtag("\"v1\"");
-    Haptics.notification(ok ? "success" : "error");
-    diagLog.set(
-      ok
-        ? `Rust S3 SigV4 签名成功：${signed.url} (${authHeader.slice(0, 38)}…)`
-        : "Rust S3 SigV4 签名失败",
-    );
-  }
-
-  async function handleClipboardSelfTest() {
-    const sample = `Bangumini-NSH (${platform.os})`;
-    await Clipboard.writeText(sample);
-    const readBack = await Clipboard.readText();
-    Haptics.notification("success");
-    diagLog.set(`Clipboard 读写成功：${readBack ?? ""}`);
   }
 
   return (
@@ -319,7 +242,9 @@ export function SettingsPage() {
         <View class="flex-row items-center justify-between gap-3">
           <View class="min-w-0 flex-1 gap-0.5">
             <Text class="text-sm font-bold text-foreground">深色主题</Text>
-            <Text class="text-xs text-muted-foreground">当前外观：{colorScheme()}</Text>
+            <Text class="text-xs text-muted-foreground">
+              {colorScheme() === "dark" ? "当前：深色模式" : "当前：浅色模式"}
+            </Text>
           </View>
           <ToggleSwitch
             testID="pref-dark-mode"
@@ -333,85 +258,20 @@ export function SettingsPage() {
       <AiringOffsetSyncPanel />
 
       <View class="gap-3 rounded-(--radius-lg) border border-border bg-card p-4">
-        <Text class="text-base font-extrabold text-card-foreground">缓存与原生引擎</Text>
-        <View class="gap-1">
-          <Text class="text-xs text-muted-foreground">
-            引擎：{stats()?.backend ?? "初始化中…"} · SQLite {stats()?.sqlite_version ?? "—"}
-          </Text>
-          <Text class="text-xs text-muted-foreground">
-            安全存储：{SecureStore.backend()} · 相册保存：{MediaGallery.available() ? "Android MediaStore 就绪" : "仅 Android"}
-          </Text>
-          <Text class="text-xs text-muted-foreground">
-            KV：{stats()?.kv_count ?? 0} · 收藏：{stats()?.collection_count ?? 0} · 队列：{stats()?.task_count ?? 0} · 体积：
-            {stats() ? `${(stats()!.db_bytes / 1024).toFixed(1)} KB` : "—"}
-          </Text>
-        </View>
-
-        <View class="rounded-(--radius-sm) bg-secondary px-3 py-2">
-          <Text testID="settings-diag-log" class="text-xs text-primary">
-            {diagLog()}
-          </Text>
-        </View>
-
-        <View class="flex-row flex-wrap gap-2">
-          <Button
-            testID="settings-clean-expired"
-            onPress={() => void handleCleanupExpired()}
-            class="rounded-(--radius-sm) border border-primary bg-primary-muted px-3 py-1.5 active:opacity-75"
-          >
-            <Text class="text-xs font-bold text-primary">清理过期缓存</Text>
-          </Button>
-          <Button
-            testID="settings-clear-all"
-            onPress={() => void handleClearAllCache()}
-            class="rounded-(--radius-sm) border border-border bg-secondary px-3 py-1.5 active:opacity-75"
-          >
-            <Text class="text-xs font-semibold text-destructive">清空全部缓存</Text>
-          </Button>
-          <Button
-            testID="lab-btn-sqlite-bench"
-            onPress={() => void handleSqliteBench()}
-            class="rounded-(--radius-sm) border border-border bg-secondary px-3 py-1.5 active:opacity-75"
-          >
-            <Text class="text-xs font-semibold text-foreground">SQLite 500 行压测</Text>
-          </Button>
-          <Button
-            testID="lab-btn-secure-store"
-            onPress={() => void handleSecureStoreSelfTest()}
-            class="rounded-(--radius-sm) border border-border bg-secondary px-3 py-1.5 active:opacity-75"
-          >
-            <Text class="text-xs font-semibold text-foreground">SecureStore 校验</Text>
-          </Button>
-          <Button
-            testID="lab-btn-sigv4"
-            onPress={handleSigV4SelfTest}
-            class="rounded-(--radius-sm) border border-border bg-secondary px-3 py-1.5 active:opacity-75"
-          >
-            <Text class="text-xs font-semibold text-foreground">SigV4 自检</Text>
-          </Button>
-          <Button
-            testID="lab-btn-clipboard"
-            onPress={() => void handleClipboardSelfTest()}
-            class="rounded-(--radius-sm) border border-border bg-secondary px-3 py-1.5 active:opacity-75"
-          >
-            <Text class="text-xs font-semibold text-foreground">剪贴板自检</Text>
-          </Button>
-          <Button
-            testID="settings-fps-toggle"
-            onPress={() => setFpsEnabled(!fpsEnabled())}
-            class="rounded-(--radius-sm) border border-border bg-secondary px-3 py-1.5 active:opacity-75"
-          >
-            <Text class="text-xs font-semibold text-foreground">
-              {fpsEnabled() ? "关闭 FPS" : "开启 FPS"}
-            </Text>
-          </Button>
-        </View>
+        <Text class="text-base font-extrabold text-card-foreground">缓存</Text>
+        <Button
+          testID="settings-clean-expired"
+          onPress={() => void handleCleanupExpired()}
+          class="items-center rounded-(--radius-sm) border border-primary bg-card py-2.5 active:opacity-75"
+        >
+          <Text class="text-sm font-bold text-primary">清理过期缓存</Text>
+        </Button>
       </View>
 
       <View class="gap-3 rounded-(--radius-lg) border border-border bg-card p-4">
         <Text class="text-base font-extrabold text-card-foreground">版本更新与关于</Text>
         <Text class="text-xs text-muted-foreground">
-          {info.name || "Bangumini"} v{info.version || "1.0.12"} · 平台：{platform.os}
+          {info.name || "Bangumini"} v{info.version || "1.0.12"}
         </Text>
 
         <If when={updateState() === "available" ? updateInfo() : null}>

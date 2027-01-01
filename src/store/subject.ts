@@ -19,7 +19,7 @@ import { authLoggedIn, authUser } from "./auth";
 import { readCache, readCachedCollection, upsertCachedCollection, writeCache } from "./cache";
 import { subscribeCollectionSynced } from "./collection-tasks";
 
-const DETAIL_CACHE_TTL_MS = 1000 * 60 * 30;
+const DETAIL_CACHE_TTL_MS = 1000 * 60 * 60 * 24;
 
 export interface SubjectDetailBundle {
   subject: Subject;

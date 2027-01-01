@@ -53,7 +53,11 @@ const loadingTypeSignal = signal<CollectionType | null>(null);
 const refreshingSignal = signal<boolean>(false);
 const errorByTypeSignal = signal<Partial<Record<CollectionType, string | null>>>({});
 
+/** 收藏列表后台自动刷新冷却间隔（2 分钟；手动下拉刷新不受此限制）。 */
+const COLLECTIONS_AUTO_REFRESH_MIN_INTERVAL_MS = 120_000;
+
 const inflightByType = new Map<CollectionType, Promise<void>>();
+const lastFetchedAtByType = new Map<CollectionType, number>();
 let syncedSubscriptionRegistered = false;
 
 export const activeCollectionType = () => activeTypeSignal();
@@ -191,6 +195,15 @@ export async function loadCollections(
 
   const task = (async () => {
     const hasCurrent = (itemsByTypeSignal()[targetType]?.length ?? 0) > 0;
+    const lastFetched = lastFetchedAtByType.get(targetType) ?? 0;
+    if (
+      !force &&
+      hasCurrent &&
+      Date.now() - lastFetched < COLLECTIONS_AUTO_REFRESH_MIN_INTERVAL_MS
+    ) {
+      return;
+    }
+
     batch(() => {
       if (force && hasCurrent) {
         refreshingSignal.set(true);
@@ -209,7 +222,9 @@ export async function loadCollections(
             loadedTypesSignal.update((prev) => ({ ...prev, [targetType]: true }));
             if (loadingTypeSignal() === targetType) loadingTypeSignal.set(null);
           });
-          void fetchAndPersistCollections(user.username, targetType, false);
+          if (Date.now() - lastFetched >= COLLECTIONS_AUTO_REFRESH_MIN_INTERVAL_MS) {
+            void fetchAndPersistCollections(user.username, targetType, false);
+          }
           return;
         }
       }
@@ -240,6 +255,7 @@ async function fetchAndPersistCollections(
   try {
     const resp = await getAllUserCollections({ username, type: targetType });
     const data = resp.data ?? [];
+    lastFetchedAtByType.set(targetType, Date.now());
     await replaceCachedCollections(targetType, data);
     batch(() => {
       itemsByTypeSignal.update((prev) => ({ ...prev, [targetType]: data }));
@@ -251,6 +267,7 @@ async function fetchAndPersistCollections(
 }
 
 export function resetCollectionsState() {
+  lastFetchedAtByType.clear();
   batch(() => {
     itemsByTypeSignal.set({});
     loadedTypesSignal.set({});

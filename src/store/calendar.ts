@@ -9,6 +9,8 @@ import { readCache, writeCache } from "./cache";
 
 const CALENDAR_CACHE_KEY = "calendar";
 const CALENDAR_CACHE_TTL_MS = 1000 * 60 * 60 * 24;
+/** 每日放送 `/calendar` 后台自动刷新冷却间隔（15 分钟；手动下拉刷新不受此限制）。 */
+const CALENDAR_AUTO_REFRESH_MIN_INTERVAL_MS = 1000 * 60 * 15;
 
 export interface CalendarWeekdayOption {
   value: number;
@@ -32,6 +34,7 @@ const errorSignal = signal<string | null>(null);
 const loadedOnceSignal = signal<boolean>(false);
 
 let inflight: Promise<void> | null = null;
+let lastFetchedAtMs = 0;
 
 export const calendarDays = computed<CalendarItem[]>(() => {
   const raw = rawItemsSignal();
@@ -90,7 +93,13 @@ export const visibleCalendarItems = computed<SubjectSmall[]>(() => {
 });
 
 export async function ensureCalendarLoaded(): Promise<void> {
-  if (loadedOnceSignal() && rawItemsSignal().length > 0) return;
+  if (
+    loadedOnceSignal() &&
+    rawItemsSignal().length > 0 &&
+    Date.now() - lastFetchedAtMs < CALENDAR_AUTO_REFRESH_MIN_INTERVAL_MS
+  ) {
+    return;
+  }
   await loadCalendar(false);
 }
 
@@ -99,6 +108,12 @@ export async function loadCalendar(force: boolean): Promise<void> {
 
   inflight = (async () => {
     const hasExisting = rawItemsSignal().length > 0;
+    const withinCooldown =
+      !force &&
+      hasExisting &&
+      Date.now() - lastFetchedAtMs < CALENDAR_AUTO_REFRESH_MIN_INTERVAL_MS;
+    if (withinCooldown) return;
+
     batch(() => {
       if (force && hasExisting) {
         refreshingSignal.set(true);
@@ -110,6 +125,20 @@ export async function loadCalendar(force: boolean): Promise<void> {
 
     try {
       if (!force && !hasExisting) {
+        const freshCached = await readCache<CalendarItem[]>(
+          CALENDAR_CACHE_KEY,
+          CALENDAR_AUTO_REFRESH_MIN_INTERVAL_MS,
+        );
+        if (freshCached && freshCached.length > 0) {
+          lastFetchedAtMs = Date.now();
+          batch(() => {
+            rawItemsSignal.set(freshCached);
+            loadingSignal.set(false);
+            loadedOnceSignal.set(true);
+          });
+          return;
+        }
+
         const cached = await readCache<CalendarItem[]>(CALENDAR_CACHE_KEY, CALENDAR_CACHE_TTL_MS);
         if (cached && cached.length > 0) {
           batch(() => {
@@ -143,6 +172,7 @@ export async function loadCalendar(force: boolean): Promise<void> {
 async function fetchAndPersistCalendar(rethrow: boolean): Promise<void> {
   try {
     const fresh = await getCalendar();
+    lastFetchedAtMs = Date.now();
     rawItemsSignal.set(fresh);
     await writeCache(CALENDAR_CACHE_KEY, fresh);
   } catch (err) {

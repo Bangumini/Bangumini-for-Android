@@ -12,6 +12,8 @@ import type {
 } from "./types";
 
 const BASE_URL = "https://api.bgm.tv";
+export const BANGUMI_MAX_CONCURRENT_REQUESTS = 4;
+export const BANGUMI_RATE_LIMIT_MAX_DELAY_MS = 30_000;
 
 export type TokenRequestOptions = {
   forceRefresh?: boolean;
@@ -43,6 +45,75 @@ type AuthHeaders = {
 let tokenProvider: TokenProvider | null = null;
 let unauthorizedHandler: UnauthorizedHandler | null = null;
 let fetchFn: typeof fetch = fetch;
+
+/**
+ * 全应用共享的 Bangumi 请求并发闸门与 429 冷却协调器（同步自 Bangumini v2.0.1）：
+ * 限制全局并发不超过 4，收到 429 时推进共享冷却截止时间，避免其他并发请求继续撞限流。
+ */
+class BangumiRequestLimiter {
+  private maxConcurrent: number;
+  private active = 0;
+  private cooldownUntilMs = 0;
+  private waiters: Array<() => void> = [];
+
+  constructor(maxConcurrent = BANGUMI_MAX_CONCURRENT_REQUESTS) {
+    this.maxConcurrent = Math.max(1, maxConcurrent);
+  }
+
+  recordRateLimitCooldown(delayMs: number) {
+    if (!Number.isFinite(delayMs) || delayMs <= 0) return;
+    const target = Date.now() + Math.min(delayMs, BANGUMI_RATE_LIMIT_MAX_DELAY_MS);
+    if (target > this.cooldownUntilMs) {
+      this.cooldownUntilMs = target;
+    }
+  }
+
+  reset(maxConcurrent = BANGUMI_MAX_CONCURRENT_REQUESTS) {
+    this.maxConcurrent = Math.max(1, maxConcurrent);
+    this.cooldownUntilMs = 0;
+  }
+
+  async acquire(): Promise<() => void> {
+    while (true) {
+      const remaining = this.cooldownUntilMs - Date.now();
+      if (remaining > 0) {
+        await new Promise((r) => setTimeout(r, remaining));
+        continue;
+      }
+
+      if (this.active < this.maxConcurrent) {
+        this.active += 1;
+        // 再次检查冷却期，避免排队期间已有其他请求触发 429
+        if (this.cooldownUntilMs > Date.now()) {
+          this.release();
+          continue;
+        }
+        let released = false;
+        return () => {
+          if (released) return;
+          released = true;
+          this.release();
+        };
+      }
+
+      await new Promise<void>((resolve) => {
+        this.waiters.push(resolve);
+      });
+    }
+  }
+
+  private release() {
+    this.active = Math.max(0, this.active - 1);
+    const next = this.waiters.shift();
+    if (next) next();
+  }
+}
+
+const requestLimiter = new BangumiRequestLimiter();
+
+export function resetRequestLimiter(maxConcurrent = BANGUMI_MAX_CONCURRENT_REQUESTS) {
+  requestLimiter.reset(maxConcurrent);
+}
 
 export function setFetchFunction(fn: typeof fetch) {
   fetchFn = fn;
@@ -87,14 +158,17 @@ async function fetchWithRetry(
   retries = 3,
 ): Promise<Response> {
   for (let i = 0; i < retries; i++) {
+    const release = await requestLimiter.acquire();
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 15000);
     try {
       const res = await fetchFn(url, { ...init, signal: controller.signal });
       clearTimeout(timeout);
+      release();
       return res;
     } catch (e) {
       clearTimeout(timeout);
+      release();
       if (i === retries - 1) throw e;
       await new Promise((r) => setTimeout(r, 1000 * Math.pow(2, i)));
     }
@@ -170,8 +244,11 @@ async function request<T>(
     }
 
     if ((res.status >= 500 && res.status < 600) || res.status === 429) {
+      const delay = parseRetryDelay(res, body, attempt);
+      if (res.status === 429) {
+        requestLimiter.recordRateLimitCooldown(delay);
+      }
       if (attempt < maxRetries - 1) {
-        const delay = parseRetryDelay(res, body);
         await new Promise((r) => setTimeout(r, delay));
         attempt += 1;
         continue;
@@ -184,22 +261,25 @@ async function request<T>(
   throw new Error(`Bangumi API request failed: ${path}`);
 }
 
-function parseRetryDelay(res: Response, body: string): number {
+function parseRetryDelay(res: Response, body: string, attempt: number): number {
   const headerRetry = res.headers.get("Retry-After");
-  if (headerRetry && /^\d+$/.test(headerRetry)) {
-    return Number(headerRetry) * 1000;
+  if (headerRetry) {
+    const seconds = Number(headerRetry.trim());
+    if (Number.isFinite(seconds) && seconds > 0) {
+      return Math.min(seconds * 1000, BANGUMI_RATE_LIMIT_MAX_DELAY_MS);
+    }
   }
 
   try {
     const cf = JSON.parse(body);
-    if (cf?.retry_after && typeof cf.retry_after === "number") {
-      return cf.retry_after * 1000;
+    if (cf?.retry_after && typeof cf.retry_after === "number" && cf.retry_after > 0) {
+      return Math.min(cf.retry_after * 1000, BANGUMI_RATE_LIMIT_MAX_DELAY_MS);
     }
   } catch {
     /* ignore */
   }
 
-  return 1000 * Math.pow(2, Math.floor(Math.random() * 3));
+  return Math.min(1000 * Math.pow(2, attempt), BANGUMI_RATE_LIMIT_MAX_DELAY_MS);
 }
 
 /** Search Bangumi for an anime subject by name, returns first match */
@@ -227,6 +307,7 @@ export async function searchSubjects(params: {
   keyword: string;
   sort?: "match" | "rank" | "date";
   type?: number[];
+  air_date?: string[];
   limit?: number;
   offset?: number;
 }): Promise<SearchResponse> {
@@ -239,8 +320,15 @@ export async function searchSubjects(params: {
     sort: params.sort || "rank",
   };
 
+  const filter: Record<string, unknown> = {};
   if (params.type && params.type.length > 0) {
-    body.filter = { type: params.type };
+    filter.type = params.type;
+  }
+  if (params.air_date && params.air_date.length > 0) {
+    filter.air_date = params.air_date;
+  }
+  if (Object.keys(filter).length > 0) {
+    body.filter = filter;
   }
 
   return request<SearchResponse>(

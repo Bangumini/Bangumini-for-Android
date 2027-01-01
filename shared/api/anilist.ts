@@ -188,7 +188,7 @@ export async function getNextSeason(): Promise<NextSeasonItem[]> {
   let hasNext = true;
 
   while (hasNext) {
-    const query = `{ Page(page: ${page}, perPage: 50) { pageInfo { hasNextPage } media(season: ${season}, seasonYear: ${seasonYear}, type: ANIME, sort: POPULARITY_DESC) { id title { native romaji } coverImage { large } startDate { year month day } nextAiringEpisode { airingAt episode } episodes format } } }`;
+    const query = `{ Page(page: ${page}, perPage: 50) { pageInfo { hasNextPage } media(season: ${season}, seasonYear: ${seasonYear}, type: ANIME, isAdult: false, sort: POPULARITY_DESC) { id title { native romaji } coverImage { large } startDate { year month day } nextAiringEpisode { airingAt episode } episodes format } } }`;
 
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 10000);

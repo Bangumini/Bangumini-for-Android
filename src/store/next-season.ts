@@ -6,7 +6,11 @@ import { WEEKDAY_CN } from "../../shared/sort-collections";
 import { readCache, writeCache } from "./cache";
 
 const CACHE_TTL_MS = 1000 * 60 * 60 * 24;
-const MATCH_CONCURRENCY = 4;
+const MATCH_CACHE_TTL_MS = 1000 * 60 * 60 * 24 * 30;
+/** 降低 Bangumi 搜索匹配并发并加入节流间隔，避免短时间内触发 429 限流。 */
+const MATCH_CONCURRENCY = 2;
+const MATCH_REQUEST_DELAY_MS = 250;
+const NEXT_SEASON_STALE_TIME_MS = 5 * 60 * 1000;
 
 type BangumiMatch = { bangumiId: number | null; nameCn: string | null };
 
@@ -78,7 +82,7 @@ async function resolveBangumiMatches(
   fetchMissing: boolean,
 ): Promise<{ entries: SeasonEntry[]; hasPending: boolean }> {
   const cachedMatches = await Promise.all(
-    items.map((item) => readCache<BangumiMatch>(matchCacheKey(item.id))),
+    items.map((item) => readCache<BangumiMatch>(matchCacheKey(item.id), MATCH_CACHE_TTL_MS)),
   );
 
   const matches: Array<BangumiMatch | null> = cachedMatches.slice();
@@ -90,7 +94,10 @@ async function resolveBangumiMatches(
   }
 
   if (fetchMissing && pending.length > 0) {
-    const resolved = await mapWithConcurrency(pending, MATCH_CONCURRENCY, async ({ item }) => {
+    const resolved = await mapWithConcurrency(pending, MATCH_CONCURRENCY, async ({ item }, slotIdx) => {
+      if (slotIdx >= MATCH_CONCURRENCY) {
+        await new Promise((r) => setTimeout(r, MATCH_REQUEST_DELAY_MS));
+      }
       try {
         const hit = await searchAnimeSubject(item.title.native);
         const match: BangumiMatch = {
@@ -127,6 +134,7 @@ const errorSignal = signal<string | null>(null);
 const loadedOnceSignal = signal<boolean>(false);
 
 let inflight: Promise<void> | null = null;
+let lastLoadedAtMs = 0;
 
 export const nextSeasonSegment = () => segmentSignal();
 export const nextSeasonSearch = () => searchSignal();
@@ -180,7 +188,13 @@ export const visibleNextSeasonEntries = computed<SeasonEntry[]>(() =>
 );
 
 export async function ensureNextSeasonLoaded(): Promise<void> {
-  if (loadedOnceSignal() && entriesSignal().length > 0) return;
+  if (
+    loadedOnceSignal() &&
+    entriesSignal().length > 0 &&
+    Date.now() - lastLoadedAtMs < NEXT_SEASON_STALE_TIME_MS
+  ) {
+    return;
+  }
   await loadNextSeason(false);
 }
 
@@ -212,6 +226,7 @@ export async function loadNextSeason(force: boolean): Promise<void> {
       }
 
       const { entries, hasPending } = await resolveBangumiMatches(baseItems, false);
+      lastLoadedAtMs = Date.now();
       batch(() => {
         entriesSignal.set(entries);
         loadingSignal.set(false);

@@ -1,5 +1,4 @@
 import { List, openUrl, Text, View } from "nsh";
-import { Input } from "nsh/base";
 import { CollectionTypeLabel } from "../../shared/api/types";
 import { WEEKDAY_CN } from "../../shared/sort-collections";
 import { openSubject } from "../nav";
@@ -15,9 +14,7 @@ import {
   nextSeasonLabel,
   nextSeasonLoading,
   nextSeasonRefreshing,
-  nextSeasonSearch,
   nextSeasonSegment,
-  setNextSeasonSearch,
   setNextSeasonSegment,
   type SeasonEntry,
 } from "../store/next-season";
@@ -61,16 +58,6 @@ export function NextSeasonPage() {
         testIDPrefix="next-season-seg"
       />
 
-      <View class="px-4 pt-2.5 pb-2">
-        <Input
-          testID="next-season-search-input"
-          value={nextSeasonSearch()}
-          onChange={({ value }) => setNextSeasonSearch(value)}
-          placeholder={`搜索${labelForSegment(nextSeasonSegment())}（中文 / 日文 / 拼音）`}
-          class="rounded-(--radius) border border-input bg-card px-3 py-2 text-sm text-foreground placeholder:text-subtle"
-        />
-      </View>
-
       <If
         when={nextSeasonLoading() && !hasNextSeasonEntries()}
         else={
@@ -98,7 +85,7 @@ export function NextSeasonPage() {
                       refreshing={nextSeasonRefreshing()}
                       onRefresh={() => void loadNextSeason(true)}
                       class="flex-1"
-                      contentClass="px-4 pt-1 pb-24 gap-2.5"
+                      contentClass="px-4 pt-2 pb-24 gap-2.5"
                       header={
                         <View class="pb-1">
                           <Text class="text-xs font-semibold text-muted-foreground">

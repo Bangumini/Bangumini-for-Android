@@ -1,7 +1,8 @@
 import { Clipboard, effect, List, signal, Text, View } from "nsh";
 import { AlertDialog, Button, Input } from "nsh/base";
 import { Haptics } from "nsh/mobile";
-import { SubjectTypeLabel, type CollectionType } from "../../shared/api/types";
+import { CollectionTypeLabel, SubjectTypeLabel } from "../../shared/api/types";
+import { GROUP_COLOR, GROUP_LABEL, type SortedGroup } from "../../shared/sort-collections";
 import { getSubjectTitleForCopy } from "../api/subject-title-copy";
 import { openSubject } from "../nav";
 import {
@@ -9,32 +10,86 @@ import {
   authChecking,
   authError,
   authLoggedIn,
-  authUser,
   loginWithAccessToken,
-  logout,
   startOAuthLogin,
 } from "../store/auth";
 import { getPreferredCoverUrl } from "../store/cache";
 import {
+  activeCollectionsPage,
   activeCollectionType,
   COLLECTION_STATUS_OPTIONS,
-  COLLECTION_TYPE_ORDER,
+  COLLECTIONS_PAGE_SIZE,
   collectionsFilter,
   collectionsRefreshing,
   collectionTypeError,
-  displayCollectionsForType,
+  displayCollections,
   ensureCollectionsLoaded,
   isCollectionTypeLoaded,
   isCollectionTypeLoading,
   loadCollections,
-  resetCollectionsState,
   setActiveCollectionType,
-  setCollectionsFilter,
+  setCollectionsPage,
+  unfilteredCollectionsCountForType,
+  type DisplayCollectionItem,
 } from "../store/collections";
 import { EmptyState, ErrorState, LoadingState } from "../ui/ScreenState";
 import { SegmentedBar } from "../ui/SegmentedBar";
 import { SubjectCard, type SubjectCardBadge } from "../ui/SubjectCard";
 import { SwipePager } from "../ui/SwipePager";
+
+type CollectionListRow =
+  | {
+      kind: "group";
+      key: string;
+      group: SortedGroup;
+      title: string;
+      color: string;
+      count: number;
+    }
+  | {
+      kind: "item";
+      key: string;
+      entry: DisplayCollectionItem;
+    };
+
+function buildPageRows(
+  pageItems: readonly DisplayCollectionItem[],
+  groupCounts: ReadonlyMap<SortedGroup, number>,
+  isWatching: boolean,
+  pageNumber: number,
+): CollectionListRow[] {
+  if (!isWatching) {
+    return pageItems.map((entry) => ({
+      kind: "item",
+      key: `item-${entry.id}`,
+      entry,
+    }));
+  }
+
+  const rows: CollectionListRow[] = [];
+  let lastGroup: SortedGroup | null = null;
+
+  for (const entry of pageItems) {
+    if (entry.group && entry.group !== lastGroup) {
+      lastGroup = entry.group;
+      rows.push({
+        kind: "group",
+        key: `group-${pageNumber}-${entry.group}`,
+        group: entry.group,
+        title: GROUP_LABEL[entry.group],
+        color: GROUP_COLOR[entry.group],
+        count: groupCounts.get(entry.group) ?? 0,
+      });
+    }
+    rows.push({
+      kind: "item",
+      key: `item-${entry.id}`,
+      entry,
+    });
+  }
+
+  return rows;
+}
 
 export function CollectionsPage() {
   const tokenDraft = signal("");
@@ -47,10 +102,29 @@ export function CollectionsPage() {
     }
   });
 
-  const activeTypeIndex = () => {
-    const idx = COLLECTION_TYPE_ORDER.indexOf(activeCollectionType());
-    return idx >= 0 ? idx : 0;
+  const allItems = () => displayCollections();
+  const totalUnfiltered = () => unfilteredCollectionsCountForType(activeCollectionType());
+  const totalPages = () => Math.max(1, Math.ceil(allItems().length / COLLECTIONS_PAGE_SIZE));
+  const currentPage = () => Math.min(activeCollectionsPage(), totalPages());
+  const pageNumbers = () =>
+    Array.from({ length: totalPages() }, (_, idx) => idx + 1);
+
+  const groupCounts = () => {
+    const counts = new Map<SortedGroup, number>();
+    if (activeCollectionType() !== 3) return counts;
+    for (const item of allItems()) {
+      if (item.group) {
+        counts.set(item.group, (counts.get(item.group) ?? 0) + 1);
+      }
+    }
+    return counts;
   };
+
+  const isLoadingCurrent = () =>
+    (isCollectionTypeLoading(activeCollectionType()) ||
+      !isCollectionTypeLoaded(activeCollectionType())) &&
+    allItems().length === 0;
+  const currentError = () => collectionTypeError(activeCollectionType());
 
   async function submitToken() {
     const ok = await loginWithAccessToken(tokenDraft());
@@ -59,12 +133,6 @@ export function CollectionsPage() {
       tokenDraft.set("");
       await loadCollections(false);
     }
-  }
-
-  async function handleLogout() {
-    Haptics.selection();
-    resetCollectionsState();
-    await logout();
   }
 
   async function copySubjectTitle(title: string) {
@@ -138,22 +206,6 @@ export function CollectionsPage() {
             }
           >
             <View class="flex-1">
-              <View class="flex-row items-center justify-between border-b border-border bg-card px-4 py-2">
-                <View class="min-w-0 flex-1 pr-2">
-                  <Text class="line-clamp-1 text-sm font-bold text-card-foreground">
-                    {authUser()?.nickname || authUser()?.username || "已登录"}
-                  </Text>
-                  <Text class="text-xs text-muted-foreground">@{authUser()?.username ?? ""}</Text>
-                </View>
-                <Button
-                  testID="auth-logout-btn"
-                  onPress={() => void handleLogout()}
-                  class="rounded-(--radius-sm) border border-border bg-secondary px-2.5 py-1 active:opacity-75"
-                >
-                  <Text class="text-xs font-semibold text-muted-foreground">退出</Text>
-                </Button>
-              </View>
-
               <SegmentedBar
                 options={COLLECTION_STATUS_OPTIONS}
                 value={activeCollectionType()}
@@ -161,129 +213,182 @@ export function CollectionsPage() {
                 testIDPrefix="collection-type"
               />
 
-              <View class="px-4 pt-2.5 pb-2">
-                <Input
-                  testID="collections-filter-input"
-                  value={collectionsFilter()}
-                  onChange={({ value }) => setCollectionsFilter(value)}
-                  placeholder="筛选当前分类（中文名 / 原名 / 拼音）"
-                  class="rounded-(--radius) border border-input bg-card px-3 py-2 text-sm text-foreground placeholder:text-subtle"
-                />
-              </View>
+              <If
+                when={isLoadingCurrent()}
+                else={
+                  <If
+                    when={Boolean(currentError()) && allItems().length === 0}
+                    else={
+                      <SwipePager
+                        testID="collections-pager"
+                        accessibilityLabel="收藏分页翻页"
+                        pages={pageNumbers()}
+                        index={currentPage() - 1}
+                        onChange={(idx) => setCollectionsPage(idx + 1)}
+                      >
+                        {(pageNumAccessor) => {
+                          const pageNumber = () => pageNumAccessor();
+                          const rows = (): CollectionListRow[] => {
+                            const start = (pageNumber() - 1) * COLLECTIONS_PAGE_SIZE;
+                            const slice = allItems().slice(start, start + COLLECTIONS_PAGE_SIZE);
+                            return buildPageRows(
+                              slice,
+                              groupCounts(),
+                              activeCollectionType() === 3,
+                              pageNumber(),
+                            );
+                          };
 
-              <SwipePager
-                testID="collections-pager"
-                accessibilityLabel="收藏状态翻页"
-                pages={COLLECTION_TYPE_ORDER}
-                index={activeTypeIndex()}
-                onChange={(idx) => {
-                  const nextType = COLLECTION_TYPE_ORDER[idx];
-                  if (nextType) setActiveCollectionType(nextType);
-                }}
-              >
-                {(typeKey) => {
-                  const tabType = (): CollectionType => typeKey();
-                  const items = () => displayCollectionsForType(tabType());
-                  const loading = () =>
-                    (isCollectionTypeLoading(tabType()) || !isCollectionTypeLoaded(tabType())) &&
-                    items().length === 0;
-                  const err = () => collectionTypeError(tabType());
-
-                  return (
-                    <If
-                      when={loading()}
-                      else={
-                        <If
-                          when={Boolean(err()) && items().length === 0}
-                          else={
+                          return (
                             <List
-                              testID={`collections-list-${tabType()}`}
-                              each={items()}
-                              keyExtractor={(row) => String(row.id)}
-                              estimatedItemSize={132}
+                              testID={`collections-list-page-${pageNumber()}`}
+                              each={rows()}
+                              keyExtractor={(row) => row.key}
+                              estimatedItemSize={124}
                               refreshing={collectionsRefreshing()}
-                              onRefresh={() => void loadCollections(true, tabType())}
+                              onRefresh={() => void loadCollections(true, activeCollectionType())}
                               class="flex-1"
-                              contentClass="px-4 pt-1 pb-24 gap-2.5"
+                              contentClass="px-4 pt-2 pb-24 gap-2.5"
                               header={
-                                <View class="pb-1">
+                                <View class="flex-row items-center justify-between pb-1">
                                   <Text class="text-xs font-semibold text-muted-foreground">
-                                    共 {items().length} 部
+                                    {CollectionTypeLabel[activeCollectionType()]} · {allItems().length}
+                                    {allItems().length !== totalUnfiltered()
+                                      ? ` / ${totalUnfiltered()}`
+                                      : ""}
                                   </Text>
+                                  <If when={allItems().length > 0}>
+                                    <Text
+                                      testID={`collections-page-info-${pageNumber()}`}
+                                      class="text-xs font-semibold text-muted-foreground"
+                                    >
+                                      第 {pageNumber()} / {totalPages()} 页 · 共 {allItems().length} 条
+                                    </Text>
+                                  </If>
                                 </View>
                               }
                               empty={
                                 <EmptyState
-                                  title={collectionsFilter().trim() ? "没有匹配收藏" : "当前分类暂无收藏"}
+                                  title={
+                                    collectionsFilter().trim() ? "没有匹配收藏" : "当前分类暂无收藏"
+                                  }
                                   detail={
                                     collectionsFilter().trim()
-                                      ? "试试其他关键词或清空筛选"
-                                      : "下拉刷新或左右滑动切换收藏状态"
+                                      ? "试试其他关键词或清空搜索"
+                                      : "下拉刷新或切换收藏状态"
                                   }
                                 />
                               }
                             >
-                              {(entry) => {
-                                const badges = (): SubjectCardBadge[] => {
-                                  const out: SubjectCardBadge[] = [];
-                                  if (entry().displayLabel) {
-                                    out.push({ text: entry().displayLabel!, tone: "recent" });
-                                  } else if (entry().groupLabel) {
-                                    out.push({ text: entry().groupLabel! });
-                                  }
-                                  if (entry().offsetBadge) {
-                                    out.push({ text: entry().offsetBadge! });
-                                  }
-                                  return out;
+                              {(row) => {
+                                const groupRow = () => {
+                                  const r = row();
+                                  return r.kind === "group" ? r : null;
+                                };
+                                const itemRow = () => {
+                                  const r = row();
+                                  return r.kind === "item" ? r.entry : null;
                                 };
 
                                 return (
-                                  <SubjectCard
-                                    testID={`collection-subject-${entry().id}`}
-                                    title={entry().collection.subject.name_cn || entry().collection.subject.name}
-                                    subtitle={entry().collection.subject.name}
-                                    coverUrl={getPreferredCoverUrl(entry().collection.subject.images)}
-                                    accentColor={entry().accentColor}
-                                    badges={badges()}
-                                    progress={`进度 ${entry().collection.ep_status}/${entry().collection.subject.total_episodes || entry().collection.subject.eps || "?"}`}
-                                    meta={[
-                                      SubjectTypeLabel[entry().collection.subject.type] ?? "条目",
-                                      entry().collection.rate
-                                        ? `我的评分 ${entry().collection.rate}`
-                                        : entry().collection.subject.rating?.score
-                                          ? `站内 ${entry().collection.subject.rating!.score.toFixed(1)}`
-                                          : "未评分",
-                                      entry().groupLabel ?? "已收藏",
-                                    ]}
-                                    onPress={() =>
-                                      openSubject(
-                                        entry().id,
-                                        entry().collection.subject.name_cn || entry().collection.subject.name,
-                                      )
+                                  <If
+                                    when={groupRow()}
+                                    else={
+                                      <If when={itemRow()}>
+                                        {(itemEntry) => {
+                                          const badges = (): SubjectCardBadge[] | undefined => {
+                                            const entry = itemEntry();
+                                            const out: SubjectCardBadge[] = [];
+                                            if (entry.displayLabel) {
+                                              out.push({ text: entry.displayLabel, tone: "recent" });
+                                            }
+                                            if (entry.offsetBadge) {
+                                              out.push({ text: entry.offsetBadge });
+                                            }
+                                            return out.length > 0 ? out : undefined;
+                                          };
+
+                                          return (
+                                            <SubjectCard
+                                              testID={`collection-subject-${itemEntry().id}`}
+                                              title={
+                                                itemEntry().collection.subject.name_cn ||
+                                                itemEntry().collection.subject.name
+                                              }
+                                              subtitle={itemEntry().collection.subject.name}
+                                              coverUrl={getPreferredCoverUrl(
+                                                itemEntry().collection.subject.images,
+                                              )}
+                                              accentColor={itemEntry().accentColor}
+                                              badges={badges()}
+                                              progress={`进度 ${itemEntry().collection.ep_status}/${itemEntry().collection.subject.total_episodes || itemEntry().collection.subject.eps || "?"}`}
+                                              meta={[
+                                                SubjectTypeLabel[
+                                                  itemEntry().collection.subject.type
+                                                ] ?? "条目",
+                                                itemEntry().collection.subject.date || "日期未知",
+                                                itemEntry().collection.rate
+                                                  ? `我的评分 ${itemEntry().collection.rate}`
+                                                  : itemEntry().collection.subject.rating?.score
+                                                    ? `评分 ${itemEntry().collection.subject.rating!.score.toFixed(1)}`
+                                                    : itemEntry().collection.subject.score
+                                                      ? `评分 ${itemEntry().collection.subject.score!.toFixed(1)}`
+                                                      : "暂无评分",
+                                              ]}
+                                              onPress={() =>
+                                                openSubject(
+                                                  itemEntry().id,
+                                                  itemEntry().collection.subject.name_cn ||
+                                                    itemEntry().collection.subject.name,
+                                                )
+                                              }
+                                              onLongPress={() =>
+                                                void copySubjectTitle(
+                                                  itemEntry().collection.subject.name_cn ||
+                                                    itemEntry().collection.subject.name,
+                                                )
+                                              }
+                                            />
+                                          );
+                                        }}
+                                      </If>
                                     }
-                                    onLongPress={() =>
-                                      void copySubjectTitle(
-                                        entry().collection.subject.name_cn || entry().collection.subject.name,
-                                      )
-                                    }
-                                  />
+                                  >
+                                    {(g) => (
+                                      <View
+                                        testID={`collection-group-header-${g().group}`}
+                                        class="flex-row items-center gap-2 px-0.5 pt-2 pb-0.5"
+                                      >
+                                        <View
+                                          class="h-4 w-1 rounded-full"
+                                          style={{ backgroundColor: g().color }}
+                                        />
+                                        <Text class="text-sm font-extrabold text-foreground">
+                                          {g().title}
+                                        </Text>
+                                        <Text class="text-xs font-semibold text-muted-foreground">
+                                          · {g().count}
+                                        </Text>
+                                      </View>
+                                    )}
+                                  </If>
                                 );
                               }}
                             </List>
-                          }
-                        >
-                          <ErrorState
-                            message={err() ?? "加载收藏失败"}
-                            onRetry={() => void loadCollections(true, tabType())}
-                          />
-                        </If>
-                      }
-                    >
-                      <LoadingState label="加载收藏中…" />
-                    </If>
-                  );
-                }}
-              </SwipePager>
+                          );
+                        }}
+                      </SwipePager>
+                    }
+                  >
+                    <ErrorState
+                      message={currentError() ?? "加载收藏失败"}
+                      onRetry={() => void loadCollections(true, activeCollectionType())}
+                    />
+                  </If>
+                }
+              >
+                <LoadingState label="加载收藏中…" />
+              </If>
             </View>
           </If>
         }

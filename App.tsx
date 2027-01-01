@@ -1,4 +1,4 @@
-import { effect, lifecycle, mount, setColorScheme, Text, token, View } from "nsh";
+import { effect, lifecycle, mount, setColorScheme, signal, Text, token, View } from "nsh";
 import { Button, NavPage, NavStack } from "nsh/base";
 import { Window } from "nsh/desktop";
 import {
@@ -16,9 +16,15 @@ import { SearchPage } from "./src/pages/SearchPage";
 import { SettingsPage } from "./src/pages/SettingsPage";
 import { SubjectDetailPage } from "./src/pages/SubjectDetailPage";
 import { bootstrapAiringOffsets } from "./src/store/airing-offsets";
-import { initializeAuth } from "./src/store/auth";
+import { authLoggedIn, initializeAuth } from "./src/store/auth";
 import { ensureCacheReady } from "./src/store/cache";
-import { initCollectionsSyncSubscription } from "./src/store/collections";
+import { calendarFilter, setCalendarFilter } from "./src/store/calendar";
+import {
+  collectionsFilter,
+  initCollectionsSyncSubscription,
+  setCollectionsFilter,
+} from "./src/store/collections";
+import { nextSeasonSearch, setNextSeasonSearch } from "./src/store/next-season";
 import {
   ICON_CALENDAR,
   ICON_CALENDAR_FILLED,
@@ -32,6 +38,7 @@ import {
   ICON_SPARKLES_FILLED,
 } from "./src/ui/icons";
 import { CollectionTaskDock } from "./src/ui/CollectionTaskDock";
+import { HeaderSearch } from "./src/ui/HeaderSearch";
 import { PageHeader } from "./src/ui/PageHeader";
 
 interface TabDef {
@@ -81,6 +88,10 @@ const TABS: readonly TabDef[] = [
 ];
 
 function HomeShell() {
+  const collectionsSearchOpen = signal(false);
+  const calendarSearchOpen = signal(false);
+  const nextSeasonSearchOpen = signal(false);
+
   const currentTabIndex = () => {
     const idx = TABS.findIndex((t) => t.id === activeTab());
     return idx >= 0 ? idx : 1;
@@ -92,13 +103,65 @@ function HomeShell() {
     const next = TABS[index];
     if (!next) return;
     Haptics.selection();
+    if (!collectionsFilter()) collectionsSearchOpen.set(false);
+    if (!calendarFilter()) calendarSearchOpen.set(false);
+    if (!nextSeasonSearch()) nextSeasonSearchOpen.set(false);
     setActiveTab(next.id);
   }
+
+  function renderHeaderSearch() {
+    return (
+      <View class="flex-row items-center">
+        <If when={activeTab() === "collections" && authLoggedIn()}>
+          <HeaderSearch
+            testIDPrefix="collections-filter"
+            value={collectionsFilter()}
+            onChange={setCollectionsFilter}
+            expanded={collectionsSearchOpen()}
+            onExpandedChange={(open) => collectionsSearchOpen.set(open)}
+            placeholder="筛选当前分类"
+          />
+        </If>
+        <If when={activeTab() === "calendar"}>
+          <HeaderSearch
+            testIDPrefix="calendar-filter"
+            value={calendarFilter()}
+            onChange={setCalendarFilter}
+            expanded={calendarSearchOpen()}
+            onExpandedChange={(open) => calendarSearchOpen.set(open)}
+            placeholder="搜索本周放送"
+          />
+        </If>
+        <If when={activeTab() === "next-season"}>
+          <HeaderSearch
+            testIDPrefix="next-season-search"
+            value={nextSeasonSearch()}
+            onChange={setNextSeasonSearch}
+            expanded={nextSeasonSearchOpen()}
+            onExpandedChange={(open) => nextSeasonSearchOpen.set(open)}
+            placeholder="搜索下季度新番"
+          />
+        </If>
+      </View>
+    );
+  }
+
+  const hasHeaderSearch = () =>
+    (activeTab() === "collections" && authLoggedIn()) ||
+    activeTab() === "calendar" ||
+    activeTab() === "next-season";
 
   return (
     <NavPage
       title={currentTabDef().pageTitle}
-      header={<PageHeader title={currentTabDef().pageTitle} subtitle="Bangumini" />}
+      headerRight={renderHeaderSearch()}
+      header={
+        <PageHeader
+          title={currentTabDef().pageTitle}
+          subtitle={hasHeaderSearch() ? undefined : "Bangumini"}
+          right={hasHeaderSearch() ? renderHeaderSearch() : undefined}
+        />
+      }
       headerStyle={{
         backgroundColor: token("background"),
         color: token("foreground"),

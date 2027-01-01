@@ -196,10 +196,14 @@ test("loads calendar via Rust SQLite cache, filters items, opens detail, and cop
   await app.waitFor("text:葬送的芙莉莲");
   expect(app.texts()).toContain("评分 8.6");
 
-  // 拼音首字母模糊搜索（验证 pinyin-pro 在 QuickJS 加固模式正常工作）
+  // 点击右上角搜索图标展开搜索框，测试拼音首字母模糊搜索（验证 pinyin-pro 在 QuickJS 加固模式正常工作）
+  await app.press("id:calendar-filter-toggle");
+  await app.waitFor("id:calendar-filter-input");
   await app.type("id:calendar-filter-input", "mgf");
   await app.waitFor("text:迷宫饭");
-  await app.clear("id:calendar-filter-input");
+  await app.press("id:calendar-filter-clear");
+  await app.press("id:calendar-filter-clear");
+  await app.waitFor("id:calendar-filter-toggle");
   await app.waitFor("text:葬送的芙莉莲");
 
   await app.press("id:calendar-subject-400602");
@@ -221,7 +225,7 @@ test("loads calendar via Rust SQLite cache, filters items, opens detail, and cop
   await app.waitFor("text:默认（无偏置）");
 });
 
-test("logs in on Collections tab, caches collections in Rust SQLite, and renders sorted items", async () => {
+test("logs in on Collections tab, omits top account bar, renders section headers and pagination", async () => {
   const app = await open("./App.tsx", {
     platform: "windows",
     colorScheme: "dark",
@@ -234,7 +238,8 @@ test("logs in on Collections tab, caches collections in Rust SQLite, and renders
   await app.press("id:auth-token-submit");
 
   await app.waitFor("id:collection-subject-400602");
-  expect(app.texts()).toContain("Flartiny");
+  expect(app.texts()).not.toContain("@flartiny");
+  expect(app.texts()).toContain("第 1 / 1 页 · 共 1 条");
   expect(app.texts()).toContain("葬送的芙莉莲");
   expect(app.texts()).toContain("进度 12/28");
 });
@@ -472,4 +477,80 @@ test("omits episode chip grid on detail page and syncs progress updates across d
   await app.waitFor("id:search-subject-400602");
   expect(app.texts()).toContain("在看");
   expect(app.texts()).toContain("进度 13/28");
+});
+
+test("paginates Collections at 20 items per page, renders group header once per group, and expands header search", async () => {
+  const manyCollections = {
+    data: Array.from({ length: 25 }, (_, i) => {
+      const id = 500001 + i;
+      const num = i + 1;
+      return {
+        updated_at: `2026-12-${String(25 - i).padStart(2, "0")}T10:00:00+08:00`,
+        tags: [],
+        subject: {
+          id,
+          name: `Test Anime ${num}`,
+          name_cn: `测试番剧 ${num}`,
+          type: 2,
+          images: { large: "", common: "", medium: "", small: "", grid: "" },
+          summary: "",
+          eps: 12,
+          total_episodes: 12,
+          rating: { total: 100, count: {}, score: 7.5, rank: 100 + i },
+          rank: 100 + i,
+          date: "2020-01-01",
+        },
+        subject_id: id,
+        vol_status: 0,
+        ep_status: 3,
+        subject_type: 2,
+        type: 3,
+        rate: 0,
+        private: false,
+      };
+    }),
+    total: 25,
+    limit: 100,
+    offset: 0,
+  };
+
+  const app = await open("./App.tsx", {
+    platform: "windows",
+    colorScheme: "dark",
+    network: createStubNetwork({
+      "GET https://api.bgm.tv/v0/users/flartiny/collections*": {
+        status: 200,
+        body: JSON.stringify(manyCollections),
+      },
+    }),
+  });
+
+  await app.press("id:tab-collections");
+  await app.waitFor("id:auth-token-input");
+  await app.type("id:auth-token-input", "demo-token-123");
+  await app.press("id:auth-token-submit");
+
+  await app.waitFor("id:collection-subject-500001");
+  expect(app.texts()).toContain("第 1 / 2 页 · 共 25 条");
+  // 每页每组只在开头显示一次组头（2 页共 2 个组头，不会在 25 张卡片里重复出现）
+  const groupOccurrences = app.texts().filter((t) => t === "完结 · 观看中").length;
+  expect(groupOccurrences).toBe(2);
+
+  // 点击右上角搜索图标展开搜索框并筛选
+  await app.press("id:collections-filter-toggle");
+  await app.waitFor("id:collections-filter-input");
+  await app.type("id:collections-filter-input", "测试番剧 25");
+  await app.waitFor("id:collection-subject-500025");
+  expect(app.texts()).toContain("第 1 / 1 页 · 共 1 条");
+
+  // 清空并收起搜索框，恢复 2 页
+  await app.press("id:collections-filter-clear");
+  await app.press("id:collections-filter-clear");
+  await app.waitFor("id:collections-filter-toggle");
+  await app.waitFor("text:第 1 / 2 页 · 共 25 条");
+
+  // 左右滑动翻到第 2 页
+  await app.drag("id:collections-pager", { x: -240, y: 0 });
+  await app.waitFor("id:collection-subject-500021");
+  expect(app.texts()).toContain("第 2 / 2 页 · 共 25 条");
 });

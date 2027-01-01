@@ -18,6 +18,7 @@ import {
   GROUP_LABEL,
   sortCollections,
   type SortedCollection,
+  type SortedGroup,
 } from "../../shared/sort-collections";
 import { airingOffsets } from "./airing-offsets";
 import { authLoggedIn, authUser } from "./auth";
@@ -42,9 +43,12 @@ export const COLLECTION_TYPE_ORDER: readonly CollectionType[] = COLLECTION_STATU
   (o) => o.value,
 );
 
+export const COLLECTIONS_PAGE_SIZE = 20;
+
 export interface DisplayCollectionItem {
   id: number;
   collection: UserCollection;
+  group: SortedGroup | null;
   groupLabel: string | null;
   displayLabel: string | null;
   accentColor: string | null;
@@ -58,6 +62,7 @@ interface SyncedCollectionEntry {
 }
 
 const activeTypeSignal = signal<CollectionType>(3);
+const activePageSignal = signal<number>(1);
 const itemsByTypeSignal = signal<Partial<Record<CollectionType, UserCollection[]>>>({});
 const loadedTypesSignal = signal<Partial<Record<CollectionType, boolean>>>({});
 const cachedCollectionByIdSignal = signal<Record<number, UserCollection>>({});
@@ -79,8 +84,15 @@ let syncedSubscriptionRegistered = false;
 let lastObservedAuthUsername: string | null = null;
 
 export const activeCollectionType = () => activeTypeSignal();
+export const activeCollectionsPage = () => activePageSignal();
 export const collectionsFilter = () => filterSignal();
 export const collectionsRefreshing = () => refreshingSignal();
+
+export function setCollectionsPage(page: number) {
+  const next = Math.max(1, Math.floor(page));
+  if (activePageSignal() === next) return;
+  activePageSignal.set(next);
+}
 
 export function isCollectionTypeLoading(type: CollectionType): boolean {
   return loadingTypeSignal() === type;
@@ -96,12 +108,18 @@ export function isCollectionTypeLoaded(type: CollectionType): boolean {
 
 export function setActiveCollectionType(type: CollectionType) {
   if (activeTypeSignal() === type) return;
-  activeTypeSignal.set(type);
+  batch(() => {
+    activeTypeSignal.set(type);
+    activePageSignal.set(1);
+  });
   void loadCollections(false, type);
 }
 
 export function setCollectionsFilter(query: string) {
-  filterSignal.set(query);
+  batch(() => {
+    filterSignal.set(query);
+    activePageSignal.set(1);
+  });
 }
 
 export async function hydrateAllCachedCollections(): Promise<void> {
@@ -262,14 +280,12 @@ function matchesCollectionFilter(c: UserCollection, query: string): boolean {
   return haystack.includes(query);
 }
 
-export function displayCollectionsForType(type: CollectionType): DisplayCollectionItem[] {
+function resolveCollectionsForType(type: CollectionType): UserCollection[] {
   const allByType = itemsByTypeSignal();
   const rawList = allByType[type] ?? [];
   const syncedMap = syncedBySubjectIdSignal();
   const currentUsername = authUser()?.username ?? null;
-  const offsets = airingOffsets();
   const pendingTasks = collectionTasks();
-  const query = filterSignal().trim().toLowerCase();
 
   let page: PagedResponse<UserCollection> = {
     data: rawList,
@@ -346,9 +362,21 @@ export function displayCollectionsForType(type: CollectionType): DisplayCollecti
     }
   }
 
+  return page.data;
+}
+
+export function unfilteredCollectionsCountForType(type: CollectionType): number {
+  return resolveCollectionsForType(type).length;
+}
+
+export function displayCollectionsForType(type: CollectionType): DisplayCollectionItem[] {
+  const offsets = airingOffsets();
+  const query = filterSignal().trim().toLowerCase();
+  const baseList = resolveCollectionsForType(type);
+
   const patched = query
-    ? page.data.filter((item) => matchesCollectionFilter(item, query))
-    : page.data;
+    ? baseList.filter((item) => matchesCollectionFilter(item, query))
+    : baseList;
 
   if (patched.length === 0) return [];
 
@@ -365,6 +393,7 @@ export function displayCollectionsForType(type: CollectionType): DisplayCollecti
       return {
         id: entry.collection.subject_id,
         collection: entry.collection,
+        group: entry.group,
         groupLabel: GROUP_LABEL[entry.group] ?? null,
         displayLabel: getDisplayLabel(entry.collection, entry, { nowMs }),
         accentColor: GROUP_COLOR[entry.group] ?? null,
@@ -378,6 +407,7 @@ export function displayCollectionsForType(type: CollectionType): DisplayCollecti
     return {
       id: collection.subject_id,
       collection,
+      group: null,
       groupLabel: null,
       displayLabel: null,
       accentColor: null,
@@ -588,6 +618,7 @@ async function fetchAndPersistCollections(
 export function resetCollectionsState() {
   lastFetchedAtByType.clear();
   batch(() => {
+    activePageSignal.set(1);
     itemsByTypeSignal.set({});
     loadedTypesSignal.set({});
     cachedCollectionByIdSignal.set({});

@@ -1,5 +1,4 @@
 import { List, Text, View } from "nsh";
-import { Input } from "nsh/base";
 import { formatAiringOffsetDays } from "../../shared/airing-offset";
 import { CollectionTypeLabel, type SubjectSmall } from "../../shared/api/types";
 import { WEEKDAY_CN } from "../../shared/sort-collections";
@@ -18,7 +17,6 @@ import {
   itemsForCalendarWeekday,
   loadCalendar,
   selectedWeekday,
-  setCalendarFilter,
   setSelectedWeekday,
   visibleCalendarItems,
 } from "../store/calendar";
@@ -88,16 +86,6 @@ export function CalendarPage() {
         testIDPrefix="weekday"
       />
 
-      <View class="px-4 pt-3 pb-2">
-        <Input
-          testID="calendar-filter-input"
-          value={calendarFilter()}
-          onChange={({ value }) => setCalendarFilter(value)}
-          placeholder="搜索本周放送（中文名 / 原名 / 拼音）"
-          class="rounded-(--radius) border border-input bg-card px-3 py-2 text-sm text-foreground placeholder:text-subtle"
-        />
-      </View>
-
       <If
         when={calendarLoading() && calendarDays().length === 0}
         else={
@@ -125,7 +113,7 @@ export function CalendarPage() {
                           refreshing={calendarRefreshing()}
                           onRefresh={() => void loadCalendar(true)}
                           class="flex-1"
-                          contentClass="px-4 pt-1 pb-24 gap-2.5"
+                          contentClass="px-4 pt-2 pb-24 gap-2.5"
                           header={
                             <View class="pb-1">
                               <Text class="text-xs font-semibold text-muted-foreground">

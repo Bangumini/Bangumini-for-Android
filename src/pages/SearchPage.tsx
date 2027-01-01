@@ -105,7 +105,7 @@ export function SearchPage() {
           </If>
         }
       >
-        <EmptyState title="输入关键词开始搜索" detail="直接复用 shared/api/client.ts 调用 Bangumi v0 接口" />
+        <EmptyState title="输入关键词开始搜索" detail="支持中文名、原名和拼音" />
       </If>
     </View>
   );

@@ -69,7 +69,7 @@ export function SettingsPage() {
       tokenDraft.set("");
       await AlertDialog.show({
         title: "已更新",
-        description: "Access Token 已加密保存",
+        description: "Access Token 已保存",
         actions: [{ id: "ok", label: "好的", role: "default" }],
       });
     }

@@ -101,7 +101,7 @@ export function AiringOffsetSyncPanel() {
         <View class="min-w-0 flex-1 gap-0.5">
           <Text class="text-base font-extrabold text-card-foreground">放送偏置云同步</Text>
           <Text class="text-xs text-muted-foreground">
-            Rust AWS SigV4 / WebDAV 引擎，配置加密存于 Keystore
+            通过 WebDAV 或 S3 在多设备间同步放送日期偏置
           </Text>
         </View>
         <ToggleSwitch

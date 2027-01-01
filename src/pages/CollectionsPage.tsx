@@ -90,7 +90,7 @@ export function CollectionsPage() {
                 <View class="gap-2 rounded-(--radius-lg) border border-border bg-card p-5">
                   <Text class="text-lg font-extrabold text-card-foreground">登录 Bangumi</Text>
                   <Text class="text-xs leading-5 text-muted-foreground">
-                    登录后同步你的全部收藏与追番进度（凭据由 Android Keystore 加密保护）。
+                    登录后同步你的全部收藏与追番进度。
                   </Text>
 
                   <Button

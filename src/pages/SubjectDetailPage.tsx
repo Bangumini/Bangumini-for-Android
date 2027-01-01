@@ -136,7 +136,7 @@ export function SubjectDetailPage(props: { id: number; title?: string }) {
   async function saveCover(url: string) {
     const confirm = await AlertDialog.show({
       title: "保存封面",
-      description: "将高清封面保存到系统相册（Pictures/Bangumini）？",
+      description: "是否将封面保存到 Bangumini 相册？",
       actions: [
         { id: "cancel", label: "取消", role: "cancel" },
         { id: "save", label: "保存", role: "default" },

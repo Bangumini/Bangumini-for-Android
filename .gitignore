@@ -2,6 +2,7 @@
 target/
 node_modules/
 *.keystore
+*.jks
 dist/
 build/
 coverage/

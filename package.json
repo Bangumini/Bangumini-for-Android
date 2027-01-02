@@ -7,6 +7,7 @@
     "dev": "nsh run",
     "android": "nsh run --target android",
     "build:android": "nsh package --target android --abi arm64-v8a",
+    "build:android:release": "node scripts/build-android-release.mjs",
     "typecheck": "nsh check",
     "test": "nsh test",
     "test:shared": "node --experimental-strip-types scripts/test-airing-schedule.mjs && node --experimental-strip-types scripts/test-airing-timezones.mjs && node --experimental-strip-types scripts/test-airing-cache.mjs && node --experimental-strip-types scripts/test-anilist-airing.mjs && node --experimental-strip-types scripts/test-bgm-episodes.mjs && node --experimental-strip-types scripts/test-bangumi-rate-limit.mjs && node --experimental-strip-types scripts/test-collection-interest-sort.mjs && node --experimental-strip-types scripts/test-collection-cache.mjs && node --experimental-strip-types scripts/test-airing-offset.mjs && node --experimental-strip-types scripts/test-airing-offset-sync-model.mjs"
